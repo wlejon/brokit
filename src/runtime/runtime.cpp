@@ -235,7 +235,6 @@ bool Runtime::loadFile(const std::string& path)
         path,
         outSo.string(),
         &err,
-        /*infer=*/true,
         /*timings=*/false,
         /*emitObj=*/false,
         /*hostGlobalsPath=*/globalsPath_,
