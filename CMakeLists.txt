@@ -26,7 +26,7 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/bro_deps.cmake)
 # generator). The api is bound across bronze's C++ embed boundary, so it has to
 # build against the bronze the surrounding tree builds against.
 bro_dependency(bronze GITHUB wlejon/bronze TARGET bronze_runtime_shared
-               OPTIONS BRONZE_BUILD_SHARED_RUNTIME=ON BRONZE_BUILD_TESTS=OFF)
+               OPTIONS BRONZE_BUILD_SHARED_RUNTIME=ON BRONZE_BUILD_TESTS=OFF BRONZE_BUILD_CLI=ON)
 
 # libcurl — built as static library, no extras
 if(APPLE AND NOT DEFINED OPENSSL_ROOT_DIR)
