@@ -48,3 +48,17 @@ assertEqual(sl.toString(), 'el', 'slice contents');
 
 // --- module registry ---
 assert(globalThis.__brokit_modules['buffer'].Buffer === Buffer, 'registered in module registry');
+
+// --- bounds checks throw RangeError with ERR_OUT_OF_RANGE ---
+(function () {
+    var b = Buffer.from([1, 2, 3, 4]);
+    function assertOOB(fn, label) {
+        var caught = null;
+        try { fn(); } catch (e) { caught = e; }
+        assert(caught instanceof RangeError && caught.code === 'ERR_OUT_OF_RANGE',
+               label + ' threw RangeError ERR_OUT_OF_RANGE');
+    }
+    assertOOB(function () { b.readUInt32BE(2); }, 'readUInt32BE(2)');
+    assertOOB(function () { b.readUInt8(-1); }, 'readUInt8(-1)');
+    assertOOB(function () { b.writeUInt16LE(1, 3); }, 'writeUInt16LE(1, 3)');
+})();

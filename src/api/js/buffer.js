@@ -321,6 +321,17 @@
         });
     } catch(e) {}
 
+    function checkOffset(offset, ext, length) {
+        if (offset === undefined) return 0;
+        if (typeof offset !== 'number' || !Number.isFinite(offset) ||
+            Math.floor(offset) !== offset || offset < 0 || offset + ext > length) {
+            var err = new RangeError('Attempt to access memory outside buffer bounds');
+            err.code = 'ERR_OUT_OF_RANGE';
+            throw err;
+        }
+        return offset;
+    }
+
     var bufferPrototype = {
         constructor: Buffer,
         toString: function(encoding, start, end) {
@@ -408,50 +419,50 @@
             return -1;
         },
         readUInt8: function(offset) {
-            offset = offset | 0;
+            offset = checkOffset(offset, 1, this.length);
             return this[offset];
         },
         readUInt16LE: function(offset) {
-            offset = offset | 0;
+            offset = checkOffset(offset, 2, this.length);
             return this[offset] | (this[offset + 1] << 8);
         },
         readUInt16BE: function(offset) {
-            offset = offset | 0;
+            offset = checkOffset(offset, 2, this.length);
             return (this[offset] << 8) | this[offset + 1];
         },
         readUInt32LE: function(offset) {
-            offset = offset | 0;
+            offset = checkOffset(offset, 4, this.length);
             return (this[offset] |
                 (this[offset + 1] << 8) |
                 (this[offset + 2] << 16) |
                 (this[offset + 3] << 24)) >>> 0;
         },
         readUInt32BE: function(offset) {
-            offset = offset | 0;
+            offset = checkOffset(offset, 4, this.length);
             return ((this[offset] << 24) |
                 (this[offset + 1] << 16) |
                 (this[offset + 2] << 8) |
                 this[offset + 3]) >>> 0;
         },
         writeUInt8: function(value, offset) {
-            offset = offset | 0;
+            offset = checkOffset(offset, 1, this.length);
             this[offset] = value & 0xff;
             return offset + 1;
         },
         writeUInt16LE: function(value, offset) {
-            offset = offset | 0;
+            offset = checkOffset(offset, 2, this.length);
             this[offset] = value & 0xff;
             this[offset + 1] = (value >>> 8) & 0xff;
             return offset + 2;
         },
         writeUInt16BE: function(value, offset) {
-            offset = offset | 0;
+            offset = checkOffset(offset, 2, this.length);
             this[offset] = (value >>> 8) & 0xff;
             this[offset + 1] = value & 0xff;
             return offset + 2;
         },
         writeUInt32LE: function(value, offset) {
-            offset = offset | 0;
+            offset = checkOffset(offset, 4, this.length);
             this[offset] = value & 0xff;
             this[offset + 1] = (value >>> 8) & 0xff;
             this[offset + 2] = (value >>> 16) & 0xff;
@@ -459,7 +470,7 @@
             return offset + 4;
         },
         writeUInt32BE: function(value, offset) {
-            offset = offset | 0;
+            offset = checkOffset(offset, 4, this.length);
             this[offset] = (value >>> 24) & 0xff;
             this[offset + 1] = (value >>> 16) & 0xff;
             this[offset + 2] = (value >>> 8) & 0xff;

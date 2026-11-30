@@ -2,7 +2,8 @@
     if (typeof globalThis.atob !== 'undefined') return;
 
     var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-    var lookup = new Uint8Array(128);
+    var lookup = new Int8Array(128);
+    for (var k = 0; k < 128; k++) lookup[k] = -1;
     for (var i = 0; i < chars.length; i++) lookup[chars.charCodeAt(i)] = i;
 
     globalThis.btoa = function(str) {
@@ -42,14 +43,24 @@
         var i = 0;
         var len = str.length;
         while (i < len) {
-            var a = lookup[str.charCodeAt(i++)] || 0;
-            var b = lookup[str.charCodeAt(i++)] || 0;
-            var c = lookup[str.charCodeAt(i++)] || 0;
-            var d = lookup[str.charCodeAt(i++)] || 0;
-            var triple = (a << 18) | (b << 12) | (c << 6) | d;
+            var c0 = str.charCodeAt(i++);
+            var c1 = i < len ? str.charCodeAt(i++) : 61;
+            var c2 = i < len ? str.charCodeAt(i++) : 61;
+            var c3 = i < len ? str.charCodeAt(i++) : 61;
+            var d0 = c0 < 128 ? lookup[c0] : -1;
+            var d1 = c1 < 128 ? lookup[c1] : -1;
+            var d2 = (c2 === 61 && i >= len) ? 0 : (c2 < 128 ? lookup[c2] : -1);
+            var d3 = (c3 === 61 && i >= len) ? 0 : (c3 < 128 ? lookup[c3] : -1);
+            if (d0 < 0 || d1 < 0 || d2 < 0 || d3 < 0 || (c2 === 61 && c3 !== 61)) {
+                throw new DOMException(
+                    "The string to be decoded is not correctly encoded.",
+                    "InvalidCharacterError"
+                );
+            }
+            var triple = (d0 << 18) | (d1 << 12) | (d2 << 6) | d3;
             out += String.fromCharCode((triple >> 16) & 255);
-            if (str[i - 2] !== '=') out += String.fromCharCode((triple >> 8) & 255);
-            if (str[i - 1] !== '=') out += String.fromCharCode(triple & 255);
+            if (c2 !== 61) out += String.fromCharCode((triple >> 8) & 255);
+            if (c3 !== 61) out += String.fromCharCode(triple & 255);
         }
         return out;
     };
