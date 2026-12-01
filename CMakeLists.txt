@@ -148,5 +148,11 @@ if(NOT TARGET llhttp)
 endif()
 
 add_subdirectory(src)
-enable_testing()
-add_subdirectory(tests)
+# The test suite, by default only when brokit is the project being built: a
+# tree that embeds it (bro, ffmpeg-bro) builds no brokit_test, and its ctest
+# would list every brokit test as Not Run.
+option(BROKIT_BUILD_TESTS "Build the brokit test suite" ${PROJECT_IS_TOP_LEVEL})
+if(BROKIT_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
