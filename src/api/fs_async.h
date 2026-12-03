@@ -22,6 +22,14 @@ double fileTimeToUnixMs(std::filesystem::file_time_type t);
 /// that need not exist yet against the first base path.
 std::string resolveFsPathOnThread(const std::string& path, bool forCreate = false);
 
+/// symlink(target, path, type) as Node makes it: on Windows 'junction' is an
+/// NTFS junction (no privilege needed; its target made absolute), elsewhere a
+/// symbolic link like any other; 'dir' and 'file' are symbolic links, and with
+/// no type a target that is a folder gets a folder link. `resolvedTarget` is
+/// `target` resolved through the fs mounts and base paths.
+void makeFsLink(const std::string& target, const std::string& resolvedTarget,
+                const std::string& linkPath, const std::string& type, std::error_code& ec);
+
 /// The Node error code (ENOENT, EBADF, ...) for a filesystem error.
 const char* fsErrorCode(const std::error_code& ec);
 

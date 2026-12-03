@@ -900,18 +900,8 @@ static bronze::Value js_symlinkSync(bronze::Value, std::span<const bronze::Value
     // later opened through the link is asked of by its canonical path.
     if (auto r = fsRefusal(resolvedPath, FsAccess::Write); !r.empty()) return throwFsDenied(r, resolvedPath);
 
-    bool isDir = (type == "dir" || type == "junction");
-    if (!isDir && type != "file") {
-        std::error_code targetEc;
-        isDir = fs::is_directory(u8p(resolveFsPath(target.c_str())), targetEc);
-    }
-
     std::error_code ec;
-    if (isDir) {
-        fs::create_directory_symlink(u8p(target), u8p(resolvedPath), ec);
-    } else {
-        fs::create_symlink(u8p(target), u8p(resolvedPath), ec);
-    }
+    makeFsLink(target, resolveFsPath(target.c_str()), resolvedPath, type, ec);
     if (ec) return throwFsError("symlink", resolvedPath.c_str(), ec);
     return ev::undefined();
 }

@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <condition_variable>
+#include <cstring>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -30,6 +31,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <winioctl.h>
 #else
 #include <sys/stat.h>
 #endif
@@ -53,6 +55,79 @@ double fileTimeToUnixMs(fs::file_time_type t)
     const auto sinceUnix = fs::file_time_type::clock::to_sys(t).time_since_epoch();
 #endif
     return static_cast<double>(std::chrono::floor<std::chrono::milliseconds>(sinceUnix).count());
+}
+
+#ifdef _WIN32
+// An NTFS junction (a mount-point reparse point) at `link` to the absolute
+// folder `target`: an empty folder made at `link`, then the reparse data set
+// on it. Unlike a symbolic link it needs no privilege. The reparse buffer's
+// layout (REPARSE_DATA_BUFFER's MountPointReparseBuffer) is written by hand,
+// the struct being a driver header's: tag, data length, reserved; then the
+// substitute name's and print name's offset and length; then both names,
+// each followed by a NUL.
+static void makeJunction(const fs::path& target, const fs::path& link, std::error_code& ec)
+{
+    const std::wstring print = target.wstring();
+    const std::wstring subst = L"\\??\\" + print;
+    const USHORT substBytes = static_cast<USHORT>(subst.size() * sizeof(wchar_t));
+    const USHORT printBytes = static_cast<USHORT>(print.size() * sizeof(wchar_t));
+    const size_t pathBytes = size_t(substBytes) + sizeof(wchar_t) + printBytes + sizeof(wchar_t);
+    std::vector<unsigned char> buf(16 + pathBytes, 0);
+    auto put32 = [&](size_t at, DWORD v) { std::memcpy(buf.data() + at, &v, 4); };
+    auto put16 = [&](size_t at, USHORT v) { std::memcpy(buf.data() + at, &v, 2); };
+    put32(0, IO_REPARSE_TAG_MOUNT_POINT);
+    put16(4, static_cast<USHORT>(8 + pathBytes));
+    put16(8, 0);
+    put16(10, substBytes);
+    put16(12, static_cast<USHORT>(substBytes + sizeof(wchar_t)));
+    put16(14, printBytes);
+    std::memcpy(buf.data() + 16, subst.data(), substBytes);
+    std::memcpy(buf.data() + 16 + substBytes + sizeof(wchar_t), print.data(), printBytes);
+
+    if (!fs::create_directory(link, ec)) {
+        if (!ec) ec = std::make_error_code(std::errc::file_exists);
+        return;
+    }
+    HANDLE h = CreateFileW(link.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    DWORD err = 0;
+    if (h == INVALID_HANDLE_VALUE) {
+        err = GetLastError();
+    } else {
+        DWORD returned = 0;
+        if (!DeviceIoControl(h, FSCTL_SET_REPARSE_POINT, buf.data(), static_cast<DWORD>(buf.size()),
+                             nullptr, 0, &returned, nullptr))
+            err = GetLastError();
+        CloseHandle(h);
+    }
+    if (err != 0) {
+        ec.assign(static_cast<int>(err), std::system_category());
+        std::error_code ignored;
+        fs::remove(link, ignored);
+    }
+}
+#endif
+
+void makeFsLink(const std::string& target, const std::string& resolvedTarget,
+                const std::string& linkPath, const std::string& type, std::error_code& ec)
+{
+    auto path = [](const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); };
+#ifdef _WIN32
+    if (type == "junction") {
+        // Node makes a junction's target absolute (a junction cannot be relative).
+        fs::path abs = fs::absolute(path(resolvedTarget), ec);
+        if (ec) return;
+        makeJunction(abs.lexically_normal(), path(linkPath), ec);
+        return;
+    }
+#endif
+    bool isDir = (type == "dir" || type == "junction");
+    if (!isDir && type != "file") {
+        std::error_code targetEc;
+        isDir = fs::is_directory(path(resolvedTarget), targetEc);
+    }
+    if (isDir) fs::create_directory_symlink(path(target), path(linkPath), ec);
+    else fs::create_symlink(path(target), path(linkPath), ec);
 }
 
 namespace {
@@ -639,14 +714,8 @@ bronze::Value js_fs_async(bronze::Value, std::span<const bronze::Value> a)
         ask(linkPath, FsAccess::Write);
         const std::string type = argString(a, 3);
         work = [target, resolvedTarget, linkPath, type]() -> Result {
-            bool isDir = (type == "dir" || type == "junction");
-            if (!isDir && type != "file") {
-                std::error_code targetEc;
-                isDir = fs::is_directory(u8p(resolvedTarget), targetEc);
-            }
             std::error_code ec;
-            if (isDir) fs::create_directory_symlink(u8p(target), u8p(linkPath), ec);
-            else fs::create_symlink(u8p(target), u8p(linkPath), ec);
+            makeFsLink(target, resolvedTarget, linkPath, type, ec);
             if (ec) return errorFrom("symlink", linkPath, ec);
             return std::monostate{};
         };
