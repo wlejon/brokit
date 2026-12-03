@@ -10,16 +10,16 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# brokit builds curl and FastNoise2 from source, vendors a SQLite amalgamation,
+# brokit builds curl from source, vendors a SQLite amalgamation,
 # and delegates its bro.image kernels to the broimage sibling (which itself
 # needs the header-only bromath). broimage's brotensor adapter is switched off
 # (BROIMAGE_WITH_TENSOR=OFF) — brokit's image glue only uses the host-pointer
 # kernels — so the heavy tensor stack is not pulled in.
 #
 # Every job builds a plain clone, checked out under brokit/ with the build tree
-# beside it. curl, FastNoise2, broimage, bromath, and bronze (the JavaScript
-# runtime brokit_api binds and the compiler that builds src/api/js/*.js, with
-# brass, its code generator) come from the heads of their main branches (curl and FastNoise2 at pinned commits)
+# beside it. curl, broimage, bromath, and bronze (the JavaScript runtime
+# brokit_api binds and the compiler that builds src/api/js/*.js, with brass,
+# its code generator) come from the heads of their main branches (curl at a pinned commit)
 # (cmake/bro_deps.cmake), fetched at configure. There are no submodules and no
 # sibling checkouts.
 #
@@ -67,7 +67,7 @@ jobs:
   # ── Coverage ──────────────────────────────────────────────────────────────
   #
   # Debug + --coverage on Linux. --filter scopes the numbers to brokit's own
-  # code (src/); bronze / brass / curl / FastNoise2 / sqlite / broimage / bromath are
+  # code (src/); bronze / brass / curl / sqlite / broimage / bromath are
   # excluded.
   coverage:
     name: Coverage
@@ -116,7 +116,7 @@ jobs:
           {
             echo '## Coverage — `src/`'
             echo
-            echo 'curl/FastNoise2/sqlite and the siblings are filtered out.'
+            echo 'curl/sqlite and the siblings are filtered out.'
             echo
             echo '```'
             if [ -f coverage-summary.txt ]; then
