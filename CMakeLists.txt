@@ -19,7 +19,6 @@ endif()
 # wins) first; otherwise the ../<name> working tree beside the top-level project
 # (the third-party one, curl, skips this step); otherwise the head of the
 # sibling's main (curl: the commit pinned here), fetched at configure.
-# FastNoise2 is wlejon's fork, tracked like any sibling.
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/bro_deps.cmake)
 
 # bronze, the JavaScript runtime the api binds (it brings brass, its code
@@ -96,27 +95,6 @@ if(NOT TARGET libcurl_static)
     set(USE_NGHTTP2 OFF CACHE BOOL "" FORCE)
     set(USE_LIBIDN2 OFF CACHE BOOL "" FORCE)
     bro_dependency(curl GITHUB curl/curl REF 527573490eb2564b3d7c9dd51d8bff963b5d6303 THIRD_PARTY TARGET libcurl_static)
-endif()
-
-# FastNoise2 — SIMD noise generation for procedural worlds
-option(BROKIT_ENABLE_NOISE "Build FastNoise2 noise API" ON)
-if(BROKIT_ENABLE_NOISE)
-    if(NOT TARGET FastNoise)
-        bro_dependency(FastNoise2 TARGET FastNoise SOURCE_ONLY)
-        # FastNoise2 fetches FastSIMD through the CPM.cmake copy vendored next
-        # to it. CPM caches CPM_DIRECTORY and early-returns (defining nothing)
-        # when a *different* copy of CPM.cmake is included later, so a build
-        # tree that moved between FastNoise2 trees keeps a stale CPM_DIRECTORY
-        # that leaves CPMAddPackage undefined. Drop it when it no longer
-        # matches (as bro's third_party/CMakeLists.txt does).
-        get_filename_component(_fn2_cpm_dir "${FastNoise2_SOURCE_DIR}/cmake" REALPATH)
-        if(DEFINED CPM_DIRECTORY AND NOT CPM_DIRECTORY STREQUAL _fn2_cpm_dir)
-            unset(CPM_DIRECTORY CACHE)
-            unset(CPM_FILE CACHE)
-            unset(CPM_VERSION CACHE)
-        endif()
-    endif()
-    bro_dependency(FastNoise2 TARGET FastNoise OPTIONS FASTNOISE2_NOISETOOL=OFF FASTNOISE2_TESTS=OFF)
 endif()
 
 # miniz — amalgamation build (single file, no submodule); DEFLATE backend

@@ -129,10 +129,6 @@ set(BROKIT_API_SOURCES
     sqlite_js.cpp
 )
 
-if(BROKIT_ENABLE_NOISE)
-    list(APPEND BROKIT_API_SOURCES noise.cpp)
-endif()
-
 option(BROKIT_ENABLE_IMAGE "Build bro.image typed-array kernels" ON)
 if(BROKIT_ENABLE_IMAGE)
     list(APPEND BROKIT_API_SOURCES image.cpp)
@@ -163,12 +159,6 @@ target_link_libraries(brokit_api PUBLIC sqlite3)
 target_link_libraries(brokit_api PRIVATE miniz)
 target_link_libraries(brokit_api PRIVATE llhttp)
 target_link_libraries(brokit_api PUBLIC bronze::runtime_shared)
-
-if(BROKIT_ENABLE_NOISE)
-    target_link_libraries(brokit_api PUBLIC FastNoise)
-    target_link_libraries(brokit_api PRIVATE brass)
-    target_compile_definitions(brokit_api PUBLIC BROKIT_HAS_NOISE)
-endif()
 
 if(BROKIT_ENABLE_IMAGE)
     target_compile_definitions(brokit_api PUBLIC BROKIT_HAS_IMAGE)

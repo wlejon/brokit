@@ -86,7 +86,6 @@ util
 
 # Bro ecosystem extensions
 bro
-FastNoise
 
 # Test harness globals
 assert

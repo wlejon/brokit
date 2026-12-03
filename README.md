@@ -52,7 +52,6 @@ brokit is one of the engine libraries of the [bro ecosystem](https://github.com/
 
 | API | Implementation |
 |-----|---------------|
-| **FastNoise** | SIMD-accelerated noise via FastNoise2. `FastNoise.create(type)` for ~50 node types, `node.set(name, value)` metadata-driven config, `genUniformGrid2D/3D` (+ `Into` variants for zero-alloc reuse), `genSingle2D/3D`, `genTileable2D`. Generators, fractals, cellular, domain warp, operators (Add/Multiply/Min/Max/Fade), modifiers (Remap/Terrace/DomainScale). Gated by `BROKIT_ENABLE_NOISE` (ON by default) |
 | **bro.image** | Composable typed-array kernels backed by the broimage sibling. Six verbs — `reduce` (sum/mean/minmax/histogram), `map` (affine/pow/sqrt/log/exp/abs), `combine` (add/sub/mul/min/max/lerp/wsum), `lookup`, `stencil`, `resample` — plus `gradient` and `alloc` builders. Caller-supplied dst buffers; op behavior is a struct, never a JS callback. Mounted as `bro.image.*`. Gated by `BROKIT_ENABLE_IMAGE` (ON by default) |
 
 ### System (Node.js-style)
@@ -85,7 +84,7 @@ Every dependency that is not vendored is pinned to a commit in `CMakeLists.txt`
 (`bro_dependency()`, `cmake/bro_deps.cmake`). It resolves the way every repo in
 the ecosystem resolves one: an existing target wins (bro adds them first), then
 a working tree beside the top-level project (`../bronze`, `../broimage`, ...;
-not for the third-party curl and FastNoise2), then the head of its main branch (curl and FastNoise2: a pinned commit), fetched at
+not for the third-party curl), then the head of its main branch (curl: a pinned commit), fetched at
 configure. `-DFETCHCONTENT_SOURCE_DIR_<NAME>=<path>` points one dependency
 anywhere else.
 
@@ -95,10 +94,9 @@ Dependencies:
 - **libcurl** — HTTP/WebSocket (pinned, static, Schannel TLS on Windows)
 - **SQLite** — IndexedDB persistence (bundled amalgamation)
 - **miniz** — CompressionStream codecs (bundled)
-- **FastNoise2** — SIMD noise generation (pinned, gated by `BROKIT_ENABLE_NOISE`)
 - **broimage** and **bromath** — typed-array image kernels backing `bro.image` (gated by `BROKIT_ENABLE_IMAGE`). broimage's brotensor adapter is off by default here (`BROIMAGE_WITH_TENSOR`), since brokit uses only its host-pointer kernels.
 
-Optional features are gated by CMake options (both default ON): `BROKIT_ENABLE_NOISE` compiles `noise.cpp` and defines `BROKIT_HAS_NOISE`; `BROKIT_ENABLE_IMAGE` compiles `image.cpp`, links broimage, and defines `BROKIT_HAS_IMAGE`.
+An optional feature is gated by a CMake option (default ON): `BROKIT_ENABLE_IMAGE` compiles `image.cpp`, links broimage, and defines `BROKIT_HAS_IMAGE`.
 
 ## Test
 
@@ -148,7 +146,7 @@ src/api/       Modular API installers (one .cpp per API, HostClass / HostProxy /
 src/api/js/    JS polyfills compiled ahead of time with Bronze (bronze_compile_js)
 tests/         C++ test harness (tests/main.cpp) that builds & runs JS test files and pumps async subsystems
 tests/js/      JavaScript test files (one per API)
-third_party/   SQLite, miniz (vendored); libcurl, FastNoise2, broimage, bromath are pinned in CMakeLists.txt
+third_party/   SQLite, miniz (vendored); libcurl, broimage, bromath are pinned in CMakeLists.txt
 ```
 
 **Design principles:**

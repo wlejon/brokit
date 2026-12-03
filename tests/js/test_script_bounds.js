@@ -47,18 +47,6 @@ throws(function () {
                  { srcW: 4, srcH: 4, dstW: 4, dstH: 4, get filter() { rab.resize(0); return 'nearest'; } });
 }, 'resample refuses a source shrunk during the call');
 
-// ── FastNoise ────────────────────────────────────────────────────────────
-var SIMPLEX_ENCODED = "E@BBZEG@BD8JFgIECArXIzwECiQIw/UoPwkuAAE@BJDQAH@BC@AIEAJBw@ABZEED0KV78YZmZmPwQDmpkZPwsAAIA/HAMAAHBCBA==";
-var gen = new FastNoise(SIMPLEX_ENCODED);
-// 2^21 * 2^21 * 2^22 wraps to 0 floats: the dest check passed and FastNoise
-// wrote far past an 8-float buffer.
-throws(function () {
-    gen.genUniformGrid3DInto(new Float32Array(8), 0, 0, 0, 2097152, 2097152, 4194304, 0.01, 1);
-}, 'genUniformGrid3DInto dims that wrap');
-throws(function () { gen.genUniformGrid2D(0, 0, 65536, 65536, 0.01, 1); }, 'genUniformGrid2D is capped');
-var small = gen.genUniformGrid2D(0, 0, 4, 4, 0.01, 1);
-assert(small instanceof Float32Array && small.length === 16, 'genUniformGrid2D still works');
-
 // ── fs.readSync / writeSync windows ──────────────────────────────────────
 var fs = globalThis.__brokit_fs;
 var os = globalThis.__brokit_os;

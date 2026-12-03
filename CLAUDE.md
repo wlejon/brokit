@@ -37,19 +37,19 @@ Linux:
 src/runtime/   — Bronze runtime wrapper (Runtime class: AOT compilation, dlopen module loading)
 src/api/       — Web/system API implementations (console, timers, URL, crypto + crypto.subtle,
                  encoding, fetch, streams, storage, IndexedDB, fs, fs.watch, child_process,
-                 WebSocket, EventSource, noise, image, etc.)
+                 WebSocket, EventSource, image, etc.)
 src/api/js/    — JS polyfills compiled AOT into object files via bronze_compile_js
 tests/         — C++ test harness (tests/main.cpp)
 tests/js/      — JavaScript test files (one per API, 56 suites)
-third_party/   — SQLite, miniz (vendored). libcurl, FastNoise2, bronze (+ brass), broimage,
+third_party/   — SQLite, miniz (vendored). libcurl, bronze (+ brass), broimage,
                  bromath are bro_dependency() calls (cmake/bro_deps.cmake): ../<name>
-                 working tree wins for the siblings, else the sibling's main (curl and
-                 FastNoise2: their pinned commits) is fetched
+                 working tree wins for the siblings, else the sibling's main (curl: its
+                 pinned commit) is fetched
 ```
 
-Optional, both default ON: `BROKIT_ENABLE_NOISE` (FastNoise2 → `BROKIT_HAS_NOISE`) and
-`BROKIT_ENABLE_IMAGE` (broimage-backed `bro.image` → `BROKIT_HAS_IMAGE`). The matching
-installers are guarded by those `BROKIT_HAS_*` defines in `api.h` and `installAll()`.
+Optional, default ON: `BROKIT_ENABLE_IMAGE` (broimage-backed `bro.image` →
+`BROKIT_HAS_IMAGE`). The matching installer is guarded by that define in `api.h` and
+`installAll()`.
 
 ## Namespace
 

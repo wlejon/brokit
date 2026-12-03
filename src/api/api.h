@@ -204,9 +204,6 @@ void installBuffer();
 void installCompression();
 void installEvents();
 void installUtil();
-#ifdef BROKIT_HAS_NOISE
-void installNoise();
-#endif
 #ifdef BROKIT_HAS_IMAGE
 void installImage();
 #endif

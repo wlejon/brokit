@@ -288,9 +288,6 @@ void installAll()
     installBase64();
     installNavigator();
     installMessageChannel();
-#ifdef BROKIT_HAS_NOISE
-    installNoise();
-#endif
 #ifdef BROKIT_HAS_IMAGE
     installImage();
 #endif
