@@ -910,7 +910,12 @@ void installSubtleCrypto()
         crypto.set(ev::createObject());
         ev::setGlobalValue("crypto", crypto.get(), ev::GlobalKind::Readonly);
     }
-    crypto.set(ev::setProperty(crypto.get(), "subtle", subtle.get()));
+    // An own property, not an assignment: a runtime whose builtin Crypto has
+    // a `subtle` getter (bronze's) refuses the assignment, and its
+    // SubtleCrypto (fewer algorithms: no AES-CTR or AES-KW) would answer
+    // where this one is installed. Read-only, as the attribute is.
+    crypto.set(ev::defineProperty(crypto.get(), "subtle", subtle.get(),
+                                  ev::PropertyAttributes{false, true, true}));
 }
 
 } // namespace brokit::api

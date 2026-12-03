@@ -38,6 +38,8 @@ assertEqual(received.length, 1, 'received one event');
 assertEqual(received[0].data, 'hello world', 'data parsed');
 assertEqual(received[0].type, 'message', 'default type is message');
 assertEqual(received[0].lastEventId, '', 'no id');
+assert(received[0] instanceof MessageEvent, 'a message is a MessageEvent');
+assert(received[0].target === es, 'the message targets the EventSource');
 
 // Multi-line data
 received = [];
@@ -115,14 +117,14 @@ var listener1 = function(e) { calls.push('l1:' + e.type); };
 var listener2 = function(e) { calls.push('l2:' + e.type); };
 es.addEventListener('test', listener1);
 es.addEventListener('test', listener2);
-es.dispatchEvent({ type: 'test' });
+es.dispatchEvent(new Event('test'));
 assertEqual(calls.length, 2, 'both listeners called');
 assertEqual(calls[0], 'l1:test', 'listener1 called');
 assertEqual(calls[1], 'l2:test', 'listener2 called');
 
 es.removeEventListener('test', listener1);
 calls = [];
-es.dispatchEvent({ type: 'test' });
+es.dispatchEvent(new Event('test'));
 assertEqual(calls.length, 1, 'only listener2 after remove');
 assertEqual(calls[0], 'l2:test', 'listener2 still called');
 

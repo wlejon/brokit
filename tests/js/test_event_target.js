@@ -17,12 +17,17 @@ e2.preventDefault();
 assert(e2.defaultPrevented, 'preventDefault works');
 
 // stopPropagation / stopImmediatePropagation
-var e3 = new Event('test');
-e3.stopPropagation();
-assert(e3._stopPropagation, 'stopPropagation');
-var e4 = new Event('test');
-e4.stopImmediatePropagation();
-assert(e4._stopImmediate, 'stopImmediatePropagation');
+// At one target, stopPropagation leaves the target's other listeners to run
+// and stopImmediatePropagation does not.
+var tStop = new EventTarget();
+var stopRan = [];
+tStop.addEventListener('p', function(ev) { stopRan.push('p1'); ev.stopPropagation(); });
+tStop.addEventListener('p', function() { stopRan.push('p2'); });
+tStop.addEventListener('i', function(ev) { stopRan.push('i1'); ev.stopImmediatePropagation(); });
+tStop.addEventListener('i', function() { stopRan.push('i2'); });
+tStop.dispatchEvent(new Event('p'));
+tStop.dispatchEvent(new Event('i'));
+assertEqual(stopRan.join(','), 'p1,p2,i1', 'stopPropagation / stopImmediatePropagation');
 
 // --- CustomEvent ---
 assert(typeof CustomEvent === 'function', 'CustomEvent exists');
@@ -153,18 +158,25 @@ tExc.dispatchEvent(new Event('test-err'));
 assert(listener2Ran, 'remaining listener ran despite earlier listener throwing');
 
 
-// An object that inherits EventTarget.prototype without running its
-// constructor (a host class chained onto it, such as bro's Animation) can
-// still add, dispatch and remove.
+// A subclass (brokit's XMLHttpRequest and EventSource are ones) can add,
+// dispatch and remove, its events targeted at the instance; an object that
+// only inherits EventTarget.prototype is not an EventTarget, as on the web.
 (function () {
+    class Sub extends EventTarget {}
+    var sub = new Sub();
+    var heard = 0, target = null;
+    var fn = function (e) { heard++; target = e.target; };
+    assert(sub.dispatchEvent(new Event('x')) === true, 'dispatch with no listeners');
+    sub.removeEventListener('x', fn);
+    sub.addEventListener('x', fn);
+    sub.dispatchEvent(new Event('x'));
+    sub.removeEventListener('x', fn);
+    sub.dispatchEvent(new Event('x'));
+    assertEqual(heard, 1, 'a subclass instance hears once');
+    assert(target === sub, 'the event targets the subclass instance');
+
     var bare = Object.create(EventTarget.prototype);
-    var heard = 0;
-    var fn = function () { heard++; };
-    assert(bare.dispatchEvent(new Event('x')) === true, 'dispatch with no listeners');
-    bare.removeEventListener('x', fn);
-    bare.addEventListener('x', fn);
-    bare.dispatchEvent(new Event('x'));
-    bare.removeEventListener('x', fn);
-    bare.dispatchEvent(new Event('x'));
-    assertEqual(heard, 1, 'a bare EventTarget-derived object hears once');
+    var threw = false;
+    try { bare.addEventListener('x', fn); } catch (e) { threw = e instanceof TypeError; }
+    assert(threw, 'a bare object inheriting the prototype is refused');
 })();

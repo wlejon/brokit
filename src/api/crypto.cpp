@@ -94,8 +94,20 @@ static bronze::Value randomUUID(bronze::Value, std::span<const bronze::Value>)
 
 void installCrypto()
 {
-    bronze::Value existing = ev::getGlobal("crypto");
-    ObjectBuilder b(ev::isObject(existing) ? existing : ev::createObject());
+    // An object of brokit's own, inheriting the runtime's Crypto.prototype
+    // where there is one (`crypto instanceof Crypto` holds): a runtime's own
+    // `crypto` (bronze's) is a frozen builtin, on which these methods and
+    // installSubtleCrypto's `subtle` could not be defined.
+    ev::Persistent base{ev::createObject()};
+    ev::Persistent cryptoCtor{ev::getGlobal("Crypto")};
+    if (ev::isObject(cryptoCtor.get())) {
+        ev::Persistent proto{ev::getProperty(cryptoCtor.get(), "prototype")};
+        ev::Persistent create{ev::getProperty(ev::getGlobal("Object"), "create")};
+        const bronze::Value arg = proto.get();
+        ev::CallResult made = ev::call(create.get(), ev::undefined(), std::span<const bronze::Value>(&arg, 1));
+        if (!made.thrown && ev::isObject(made.value)) base.set(made.value);
+    }
+    ObjectBuilder b(base.get());
     b.def("getRandomValues", 1, getRandomValues);
     b.def("randomUUID", 0, randomUUID);
     ev::setGlobalValue("crypto", b.get(), ev::GlobalKind::Readonly);  // readonly attribute

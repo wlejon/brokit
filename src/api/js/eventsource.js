@@ -5,80 +5,65 @@
     var OPEN = 1;
     var CLOSED = 2;
 
-    function EventSource(url, options) {
-        if (!(this instanceof EventSource))
-            throw new TypeError("Failed to construct 'EventSource': use 'new'");
-        if (!url) throw new SyntaxError("Failed to construct 'EventSource': URL required");
+    // A subclass of the platform EventTarget (installed before this), so its
+    // events are real dispatches: each one's target and currentTarget are the
+    // EventSource, and a listener's exception is reported without stopping
+    // the others.
+    class EventSource extends globalThis.EventTarget {
+        constructor(url, options) {
+            if (!url) throw new SyntaxError("Failed to construct 'EventSource': URL required");
+            super();
 
-        if (typeof globalThis.EventTarget === 'function') {
-            globalThis.EventTarget.call(this);
-        } else {
-            this._listeners = {};
+            this.url = String(url);
+            this.withCredentials = (options && options.withCredentials) ? true : false;
+            this.readyState = CONNECTING;
+
+            this._lastEventId = '';
+            this._retryMs = 3000;
+            this._onopen = null;
+            this._onmessage = null;
+            this._onerror = null;
+            this._handlerListeners = {};
+            this._abortController = null;
+            this._closed = false;
+
+            this._connect();
         }
-
-        this.url = String(url);
-        this.withCredentials = (options && options.withCredentials) ? true : false;
-        this.readyState = CONNECTING;
-
-        this._lastEventId = '';
-        this._retryMs = 3000;
-        this._onopen = null;
-        this._onmessage = null;
-        this._onerror = null;
-        this._abortController = null;
-        this._closed = false;
-
-        this._connect();
     }
 
     EventSource.CONNECTING = CONNECTING;
     EventSource.OPEN = OPEN;
     EventSource.CLOSED = CLOSED;
 
-    if (typeof globalThis.EventTarget !== 'undefined') {
-        EventSource.prototype = Object.create(globalThis.EventTarget.prototype);
-        EventSource.prototype.constructor = EventSource;
-    } else {
-        EventSource.prototype.addEventListener = function(type, listener) {
-            if (typeof listener !== 'function') return;
-            if (!this._listeners[type]) this._listeners[type] = [];
-            this._listeners[type].push({ listener: listener });
-        };
-        EventSource.prototype.removeEventListener = function(type, listener) {
-            var list = this._listeners[type];
-            if (!list) return;
-            for (var i = list.length - 1; i >= 0; i--) {
-                if (list[i].listener === listener) { list.splice(i, 1); break; }
-            }
-        };
-        EventSource.prototype.dispatchEvent = function(event) {
-            var list = this._listeners[event.type];
-            if (list) {
-                for (var i = 0; i < list.length; i++) {
-                    try { list[i].listener.call(this, event); } catch (e) {}
-                }
-            }
-        };
-    }
-
     EventSource.prototype.CONNECTING = CONNECTING;
     EventSource.prototype.OPEN = OPEN;
     EventSource.prototype.CLOSED = CLOSED;
 
-    Object.defineProperties(EventSource.prototype, {
-        onopen: {
-            get: function() { return this._onopen; },
-            set: function(fn) { this._onopen = typeof fn === 'function' ? fn : null; }
-        },
-        onmessage: {
-            get: function() { return this._onmessage; },
-            set: function(fn) { this._onmessage = typeof fn === 'function' ? fn : null; }
-        },
-        onerror: {
-            get: function() { return this._onerror; },
-            set: function(fn) { this._onerror = typeof fn === 'function' ? fn : null; }
-        }
-    });
+    // An on<type> handler is a listener, added when the handler is first set,
+    // which calls whatever handler is set when the event fires: it runs in
+    // the order of that first set among the type's listeners.
+    function defineHandler(type) {
+        var slot = '_on' + type;
+        Object.defineProperty(EventSource.prototype, 'on' + type, {
+            get: function() { return this[slot]; },
+            set: function(fn) {
+                this[slot] = typeof fn === 'function' ? fn : null;
+                if (this[slot] && !this._handlerListeners[type]) {
+                    var self = this;
+                    this._handlerListeners[type] = true;
+                    this.addEventListener(type, function(event) {
+                        var handler = self[slot];
+                        if (handler) handler.call(self, event);
+                    });
+                }
+            },
+            enumerable: true,
+            configurable: true
+        });
+    }
+    defineHandler('open');
+    defineHandler('message');
+    defineHandler('error');
 
     EventSource.prototype.close = function() {
         this._closed = true;
@@ -113,9 +98,7 @@
             }
 
             self.readyState = OPEN;
-            var openEvent = { type: 'open' };
-            if (self._onopen) { try { self._onopen(openEvent); } catch (e) {} }
-            self.dispatchEvent(openEvent);
+            self.dispatchEvent(new globalThis.Event('open'));
 
             self._readStream(response.body);
         }).catch(function(err) {
@@ -128,9 +111,7 @@
         if (this._closed) return;
         this.readyState = CONNECTING;
 
-        var errorEvent = { type: 'error' };
-        if (this._onerror) { try { this._onerror(errorEvent); } catch (e) {} }
-        this.dispatchEvent(errorEvent);
+        this.dispatchEvent(new globalThis.Event('error'));
 
         if (this._closed) return;
 
@@ -231,17 +212,11 @@
         if (data.length === 0) return;
 
         var type = eventType || 'message';
-        var event = {
-            type: type,
+        this.dispatchEvent(new globalThis.MessageEvent(type, {
             data: data.join('\n'),
             lastEventId: this._lastEventId,
             origin: this.url
-        };
-
-        if (type === 'message' && this._onmessage) {
-            try { this._onmessage(event); } catch (e) {}
-        }
-        this.dispatchEvent(event);
+        }));
     };
 
     // Expose

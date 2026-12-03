@@ -1,5 +1,7 @@
 (function() {
-    if (typeof globalThis.FormData !== 'undefined') return;
+    // Installed over a runtime's own FormData (bronze's builtin) too: brokit
+    // installs Blob and File, and a FormData must take those, which another
+    // implementation's FormData does not recognise as blobs.
 
     // Each entry is { name, value, filename }.
     // value is either a string or a Blob/File.

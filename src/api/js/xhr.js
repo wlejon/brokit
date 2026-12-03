@@ -8,10 +8,10 @@
 //
 // Events are the platform `Event`, created when they fire, with the
 // ProgressEvent fields (lengthComputable / loaded / total) set on the load,
-// progress, abort, error, timeout and loadend events. Listener storage lives
-// here rather than on EventTarget.prototype because this installs before
-// event_target.js does; `on<type>` handlers run first, then listeners in
-// registration order, and every event carries `target`/`currentTarget`.
+// progress, abort, error, timeout and loadend events. XMLHttpRequest and its
+// upload are subclasses of the platform EventTarget (installed before this),
+// so every event is a real dispatch carrying `target`/`currentTarget`; an
+// `on<type>` handler is a listener added when it is first set.
 //
 // Response bodies are read whole (the fetch Response is drained to bytes), so
 // readyState 3 (LOADING) is entered and left in the same turn; `progress`
@@ -29,63 +29,31 @@
     // -----------------------------------------------------------------------
     // XMLHttpRequestEventTarget: listeners + on<type> handler slots
     // -----------------------------------------------------------------------
-    function XMLHttpRequestEventTarget() {
-        this._listeners = {};
-        this._handlers = {};
+    class XMLHttpRequestEventTarget extends globalThis.EventTarget {
+        constructor() {
+            super();
+            this._handlers = {};
+            this._handlerListeners = {};
+        }
     }
 
-    XMLHttpRequestEventTarget.prototype.addEventListener = function(type, listener, options) {
-        var callable = typeof listener === 'function' ||
-            (listener && typeof listener.handleEvent === 'function');
-        if (!callable) return;
-        var once = !!(options && typeof options === 'object' && options.once);
-        if (!this._listeners[type]) this._listeners[type] = [];
-        var list = this._listeners[type];
-        for (var i = 0; i < list.length; i++) {
-            if (list[i].listener === listener) return;
-        }
-        list.push({ listener: listener, once: once });
-    };
-
-    XMLHttpRequestEventTarget.prototype.removeEventListener = function(type, listener) {
-        var list = this._listeners[type];
-        if (!list) return;
-        for (var i = 0; i < list.length; i++) {
-            if (list[i].listener === listener) {
-                list.splice(i, 1);
-                return;
-            }
-        }
-    };
-
-    XMLHttpRequestEventTarget.prototype.dispatchEvent = function(event) {
-        event.target = this;
-        event.currentTarget = this;
-        var handler = this._handlers[event.type];
-        if (typeof handler === 'function') {
-            handler.call(this, event);
-        }
-        var list = this._listeners[event.type];
-        if (list) {
-            var handlers = list.slice();
-            for (var i = 0; i < handlers.length; i++) {
-                if (event._stopImmediate) break;
-                var entry = handlers[i];
-                if (entry.once) this.removeEventListener(event.type, entry.listener);
-                if (typeof entry.listener === 'function') {
-                    entry.listener.call(this, event);
-                } else {
-                    entry.listener.handleEvent(event);
-                }
-            }
-        }
-        return !event.defaultPrevented;
-    };
-
+    // An on<type> handler is a listener, added when the handler is first set,
+    // which calls whatever handler is set when the event fires: it runs in
+    // the order of that first set among the type's listeners.
     function defineHandler(proto, type) {
         Object.defineProperty(proto, 'on' + type, {
             get: function() { return this._handlers[type] || null; },
-            set: function(fn) { this._handlers[type] = (typeof fn === 'function') ? fn : null; },
+            set: function(fn) {
+                this._handlers[type] = (typeof fn === 'function') ? fn : null;
+                if (this._handlers[type] && !this._handlerListeners[type]) {
+                    var self = this;
+                    this._handlerListeners[type] = true;
+                    this.addEventListener(type, function(event) {
+                        var handler = self._handlers[type];
+                        if (handler) handler.call(self, event);
+                    });
+                }
+            },
             enumerable: true,
             configurable: true
         });
@@ -107,39 +75,35 @@
     // -----------------------------------------------------------------------
     // XMLHttpRequestUpload
     // -----------------------------------------------------------------------
-    function XMLHttpRequestUpload() {
-        XMLHttpRequestEventTarget.call(this);
-    }
-    XMLHttpRequestUpload.prototype = Object.create(XMLHttpRequestEventTarget.prototype);
-    XMLHttpRequestUpload.prototype.constructor = XMLHttpRequestUpload;
+    class XMLHttpRequestUpload extends XMLHttpRequestEventTarget {}
 
     // -----------------------------------------------------------------------
     // XMLHttpRequest
     // -----------------------------------------------------------------------
-    function XMLHttpRequest() {
-        XMLHttpRequestEventTarget.call(this);
-        this.upload = new XMLHttpRequestUpload();
-        this.timeout = 0;
-        this.withCredentials = false;
+    class XMLHttpRequest extends XMLHttpRequestEventTarget {
+        constructor() {
+            super();
+            this.upload = new XMLHttpRequestUpload();
+            this.timeout = 0;
+            this.withCredentials = false;
 
-        this._readyState = UNSENT;
-        this._responseType = '';
-        this._overrideMime = null;
-        this._method = 'GET';
-        this._url = '';
-        this._requestHeaders = {};
-        this._sendFlag = false;
-        this._hasBody = false;
-        this._controller = null;
-        this._timer = null;
-        // Bumped by open(), abort() and every terminal step, so a fetch that
-        // settles for a request that has since been reopened or aborted is
-        // recognised and ignored.
-        this._seq = 0;
-        this._resetResponse();
+            this._readyState = UNSENT;
+            this._responseType = '';
+            this._overrideMime = null;
+            this._method = 'GET';
+            this._url = '';
+            this._requestHeaders = {};
+            this._sendFlag = false;
+            this._hasBody = false;
+            this._controller = null;
+            this._timer = null;
+            // Bumped by open(), abort() and every terminal step, so a fetch
+            // that settles for a request that has since been reopened or
+            // aborted is recognised and ignored.
+            this._seq = 0;
+            this._resetResponse();
+        }
     }
-    XMLHttpRequest.prototype = Object.create(XMLHttpRequestEventTarget.prototype);
-    XMLHttpRequest.prototype.constructor = XMLHttpRequest;
     defineHandler(XMLHttpRequest.prototype, 'readystatechange');
 
     XMLHttpRequest.UNSENT = XMLHttpRequest.prototype.UNSENT = UNSENT;
