@@ -10,6 +10,11 @@
         globalThis.DOMException = _DOMException;
     }
 
+    // A runtime with its own (bronze's builtins) keeps them: their abort event
+    // is a real dispatch, where this one's `event.target = this` cannot set the
+    // builtin Event's read-only target.
+    if (typeof globalThis.AbortController !== 'undefined') return;
+
     // --- AbortSignal ---
     //
     // `aborted` and `reason` are read-only accessors over private state, as on
