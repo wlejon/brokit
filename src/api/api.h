@@ -243,6 +243,15 @@ std::string resolveAssetPath(const std::string& path);
 bool blobBytes(bronze::Value val, const uint8_t** data,
                size_t* len, std::string* type = nullptr);
 
+/// A File whose bytes stay on the disk until something reads them: `size`,
+/// `name`, `type`, `lastModified` and `slice` answer without a read, and the
+/// first `arrayBuffer` / `text` / `bytes` / FileReader / `blobBytes` reads its
+/// range once. What a host builds for a dropped or picked file, which may be
+/// gigabytes a page only wants the path of. `size` is the file's length.
+bronze::Value makeFileOnDisk(const std::string& path, const std::string& name,
+                             const std::string& type, double lastModified,
+                             uint64_t size);
+
 /// Set the `webkitRelativePath` of a File value — what a host fills in when it
 /// builds the File for an entry of a dropped directory. Returns false if
 /// `file` is not a File.

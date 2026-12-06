@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -23,7 +24,41 @@ struct BlobData {
     uint32_t tag = kBlobTag;
     std::vector<uint8_t> bytes;
     std::string type;
+    // **A blob whose bytes are still on the disk** (`makeFileOnDisk`): a File a
+    // host built for a dropped or picked file. Its `size` and `slice` need no
+    // bytes, and the first thing that does reads its range once into `bytes`
+    // (`ensureLoaded`). Reading the file up front made a 12 GB drop a minute of
+    // frozen window and then a crash, for a page that wanted only its path.
+    std::string diskPath;
+    uint64_t diskOffset = 0;
+    uint64_t diskSize = 0;
+    bool onDisk = false;
 };
+
+/// The blob's length, whether or not its bytes have been read.
+uint64_t blobSize(const BlobData* b) {
+    return b->onDisk ? b->diskSize : static_cast<uint64_t>(b->bytes.size());
+}
+
+/// Read a disk-backed blob's bytes, once. A file that has gone or shrunk
+/// leaves what could be read (possibly nothing): the bytes are what the disk
+/// has, which is the most a later read can say.
+void ensureLoaded(BlobData* b) {
+    if (!b || !b->onDisk) return;
+    b->onDisk = false;
+    std::FILE* f = std::fopen(b->diskPath.c_str(), "rb");
+    if (!f) { b->bytes.clear(); return; }
+    b->bytes.resize(static_cast<size_t>(b->diskSize));
+    size_t got = 0;
+#if defined(_WIN32)
+    if (_fseeki64(f, static_cast<__int64>(b->diskOffset), SEEK_SET) == 0)
+#else
+    if (fseeko(f, static_cast<off_t>(b->diskOffset), SEEK_SET) == 0)
+#endif
+        got = std::fread(b->bytes.data(), 1, b->bytes.size(), f);
+    std::fclose(f);
+    b->bytes.resize(got);
+}
 
 struct FileData {
     uint32_t tag = kFileTag;
@@ -70,7 +105,8 @@ static ReaderData* getReaderData(Value v) {
 }
 
 void appendPart(std::vector<uint8_t>& out, Value partIn) {
-    if (const BlobData* b = getBlobData(partIn)) {
+    if (BlobData* b = getBlobData(partIn)) {
+        ensureLoaded(b);
         out.insert(out.end(), b->bytes.begin(), b->bytes.end());
         return;
     }
@@ -106,7 +142,7 @@ std::vector<uint8_t> collectParts(Value partsValue) {
 Value blobSlice(Value thisVal, std::span<const Value> a) {
     BlobData* b = getBlobData(thisVal);
     if (!b) return ev::throwTypeError("Blob.slice: receiver is not a Blob");
-    int64_t size = static_cast<int64_t>(b->bytes.size());
+    int64_t size = static_cast<int64_t>(blobSize(b));
     // An explicitly undefined end is the blob's size, as an omitted one is
     // (File API: slice(start, end, contentType) with optional members).
     int64_t start = a.size() > 0 ? i64At(a, 0) : 0;
@@ -122,7 +158,15 @@ Value blobSlice(Value thisVal, std::span<const Value> a) {
     auto* sliceBlob = new BlobData();
     sliceBlob->tag = kBlobTag;
     sliceBlob->type = type;
-    sliceBlob->bytes.assign(b->bytes.begin() + start, b->bytes.begin() + end);
+    if (b->onDisk) {
+        // A range of the same file, still unread.
+        sliceBlob->onDisk = true;
+        sliceBlob->diskPath = b->diskPath;
+        sliceBlob->diskOffset = b->diskOffset + static_cast<uint64_t>(start);
+        sliceBlob->diskSize = static_cast<uint64_t>(end - start);
+    } else {
+        sliceBlob->bytes.assign(b->bytes.begin() + start, b->bytes.begin() + end);
+    }
 
     return g_blobClass.make(sliceBlob, blobDtor);
 }
@@ -130,6 +174,7 @@ Value blobSlice(Value thisVal, std::span<const Value> a) {
 Value blobArrayBuffer(Value thisVal, std::span<const Value>) {
     BlobData* b = getBlobData(thisVal);
     if (!b) return ev::throwTypeError("Blob.arrayBuffer: receiver is not a Blob");
+    ensureLoaded(b);
     ev::Persistent p{ev::createPromise()};
     Value ab = ev::createArrayBuffer(std::span<const uint8_t>(b->bytes.data(), b->bytes.size()));
     ev::resolvePromise(p.get(), ab);
@@ -139,6 +184,7 @@ Value blobArrayBuffer(Value thisVal, std::span<const Value>) {
 Value blobText(Value thisVal, std::span<const Value>) {
     BlobData* b = getBlobData(thisVal);
     if (!b) return ev::throwTypeError("Blob.text: receiver is not a Blob");
+    ensureLoaded(b);
     ev::Persistent p{ev::createPromise()};
     Value s = ev::fromUtf8(std::string_view(reinterpret_cast<const char*>(b->bytes.data()), b->bytes.size()));
     ev::resolvePromise(p.get(), s);
@@ -148,6 +194,7 @@ Value blobText(Value thisVal, std::span<const Value>) {
 Value blobBytesMethod(Value thisVal, std::span<const Value>) {
     BlobData* b = getBlobData(thisVal);
     if (!b) return ev::throwTypeError("Blob.bytes: receiver is not a Blob");
+    ensureLoaded(b);
     ev::Persistent p{ev::createPromise()};
     Value u8 = ev::createTypedArray(ev::elements::Uint8, static_cast<uint32_t>(b->bytes.size()));
     ev::fillTypedArray(u8, std::span<const uint8_t>(b->bytes.data(), b->bytes.size()));
@@ -287,6 +334,7 @@ void startRead(Value self, Value blobValue,
     r->error.set(ev::null());
 
     const uint64_t generation = ++r->generation;
+    ensureLoaded(blob);
     std::vector<uint8_t> bytes = blob ? blob->bytes : std::vector<uint8_t>();
     const bool haveBlob = blob != nullptr;
 
@@ -338,10 +386,25 @@ void startRead(Value self, Value blobValue,
 bool blobBytes(Value val, const uint8_t** data, size_t* len, std::string* type) {
     BlobData* b = getBlobData(val);
     if (!b) return false;
+    ensureLoaded(b);
     *data = b->bytes.data();
     *len = b->bytes.size();
     if (type) *type = b->type;
     return true;
+}
+
+Value makeFileOnDisk(const std::string& path, const std::string& name,
+                     const std::string& type, double lastModified, uint64_t size) {
+    auto* f = new FileData();
+    f->tag = kFileTag;
+    f->blob.tag = kBlobTag;
+    f->blob.type = type;
+    f->blob.onDisk = true;
+    f->blob.diskPath = path;
+    f->blob.diskSize = size;
+    f->name = name;
+    f->lastModified = lastModified;
+    return g_fileClass.make(f, fileDtor);
 }
 
 bool setFileWebkitRelativePath(Value file, std::string_view path) {
@@ -376,7 +439,7 @@ void installBlob() {
         [](ObjectBuilder& proto) {
             proto.accessor("size", [](Value thisVal, std::span<const Value>) {
                 BlobData* b = getBlobData(thisVal);
-                return ev::fromDouble(b ? static_cast<double>(b->bytes.size()) : 0.0);
+                return ev::fromDouble(b ? static_cast<double>(blobSize(b)) : 0.0);
             });
             proto.accessor("type", [](Value thisVal, std::span<const Value>) {
                 BlobData* b = getBlobData(thisVal);
