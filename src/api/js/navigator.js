@@ -1,7 +1,5 @@
 (function() {
-    if (typeof globalThis.navigator !== 'undefined') return;
-
-    globalThis.navigator = {
+    const defaults = {
         userAgent: 'brokit/1.0',
         language: 'en-US',
         languages: ['en-US', 'en'],
@@ -14,4 +12,14 @@
         product: 'Gecko',
         productSub: '20030107'
     };
+    if (typeof globalThis.navigator === 'undefined' || globalThis.navigator === null) {
+        globalThis.navigator = defaults;
+        return;
+    }
+    const nav = globalThis.navigator;
+    for (const k of Object.keys(defaults)) {
+        if (typeof nav[k] === 'undefined') {
+            nav[k] = defaults[k];
+        }
+    }
 })();
