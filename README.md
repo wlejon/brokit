@@ -8,7 +8,7 @@ A standalone C++20 JavaScript runtime library built on [bronze](https://github.c
 
 `brokit` is part of the [bro ecosystem](https://github.com/wlejon/bro/blob/main/docs/ecosystem.md): [bro](https://github.com/wlejon/bro) links it in every build profile, and it builds on [broimage](https://github.com/wlejon/broimage) (and [bromath](https://github.com/wlejon/bromath)) for `bro.image`.
 
-**Platforms:** Windows (MSVC), Linux (GCC/Clang), and macOS (arm64) on x86-64 and AArch64. Note: bundled libcurl uses Windows Schannel for TLS, so `https://` and `wss://` work on Windows only; `http://`, `ws://`, `file:`, `data:`, and `blob:` work everywhere.
+**Platforms:** Windows (MSVC), Linux (GCC/Clang), and macOS (arm64) on x86-64 and AArch64. Bundled `libcurl` uses Windows Schannel on Windows and OpenSSL on Linux and macOS (with Apple SecTrust on macOS; optional mbedTLS via `BROKIT_USE_MBEDTLS`), so `https://`, `wss://`, `http://`, `ws://`, `file:`, `data:`, and `blob:` work across all supported platforms.
 
 ## Quick Start
 
@@ -33,8 +33,8 @@ rt.executePendingJobs();
 
 ## Highlights
 
-- **Web Platform**: `fetch`, `ReadableStream`/`WritableStream`/`TransformStream`, `WebSocket`, `EventSource`, `crypto.subtle`, `URL`/`URLSearchParams`, `IndexedDB` (SQLite), `localStorage`, `CompressionStream`, `EventTarget`, `MessageChannel`, `structuredClone`, and more.
-- **System (Node.js-style)**: `fs`, native `fs.watch` (`ReadDirectoryChangesW`/`inotify`/`FSEvents`), `child_process`, `net`/`dgram`, `WebSocketServer`, `path`, `os`, `process`, `events`/`util`/`Buffer`, and `require` (with `node:` prefix support).
+- **Web Platform**: `fetch`, `ReadableStream`/`WritableStream`/`TransformStream`, `WebSocket`, `EventSource`, `crypto.subtle` (including `PBKDF2`/`HKDF`), `TextEncoder`/`TextDecoder` (UTF-8 + UTF-16LE/BE & Windows-1252/Latin-1), `URL`/`URLSearchParams`, `IndexedDB` (SQLite), `localStorage`, `CompressionStream`, `EventTarget`, `MessageChannel`, `structuredClone`, and more.
+- **System (Node.js-style)**: `fs` (sync/async, fd & `FileHandle` APIs), native `fs.watch` (`ReadDirectoryChangesW`/`inotify`/`FSEvents`), `child_process` (sync + async `spawn`), `http` (`node:http` over vendored `llhttp`), `sqlite` (`node:sqlite`), `net`/`dgram`, `WebSocketServer`, `path`, `os`, `process`, `events`/`util`/`Buffer`, and `require` (with `node:` prefix plus `.js`/`.ts`/`.json` files).
 - **Procedural images (`bro.image`)**: typed-array image kernels (`reduce`, `map`, `combine`, `lookup`, `stencil`, `resample`, `gradient`, `alloc`) backed by `broimage` (gated by `BROKIT_ENABLE_IMAGE`, default `ON`).
 - **AOT-compiled & modular**: every API is independently installable; JS polyfills (`src/api/js/`) compile ahead of time into native object files via `bronze_compile_js`, with static CRT on Windows.
 
@@ -63,7 +63,7 @@ ctest --test-dir brokit/build -C Release --output-on-failure
 | `src/api/` | Modular C++ API installers (`HostClass` / `HostProxy` / `ObjectBuilder`) |
 | `src/api/js/` | JS polyfills compiled AOT with Bronze (`bronze_compile_js`) |
 | `tests/` & `tests/js/` | C++ harness (`brokit_test`) and per-API JavaScript test files |
-| `third_party/` | Vendored SQLite and miniz (libcurl, broimage, bromath resolved via CMake) |
+| `third_party/` | Vendored SQLite, miniz, and llhttp (libcurl, broimage, bromath, bronze resolved via CMake) |
 
 ## Documentation
 
