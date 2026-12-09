@@ -8,7 +8,7 @@ A standalone C++20 JavaScript runtime library built on [bronze](https://github.c
 
 `brokit` is part of the [bro ecosystem](https://github.com/wlejon/bro/blob/main/docs/ecosystem.md): [bro](https://github.com/wlejon/bro) links it in every build profile, and it builds on [broimage](https://github.com/wlejon/broimage) (and [bromath](https://github.com/wlejon/bromath)) for `bro.image`.
 
-**Platforms:** Windows (MSVC), Linux (GCC/Clang), and macOS (arm64) on x86-64 and AArch64. Bundled `libcurl` uses Windows Schannel on Windows and OpenSSL on Linux and macOS (with Apple SecTrust on macOS; optional mbedTLS via `BROKIT_USE_MBEDTLS`), so `https://`, `wss://`, `http://`, `ws://`, `file:`, `data:`, and `blob:` work across all supported platforms.
+**Platforms:** Windows (MSVC), Linux (GCC/Clang), and macOS (arm64) on x86-64 and AArch64. Statically linked `libcurl` (fetched via CMake) uses Windows Schannel on Windows and OpenSSL on Linux and macOS (with Apple SecTrust on macOS; optional mbedTLS via `BROKIT_USE_MBEDTLS` when vendored at `third_party/mbedtls`), so `https://`, `wss://`, `http://`, `ws://`, `file:`, `data:`, and `blob:` work across all supported platforms.
 
 ## Quick Start
 
@@ -40,7 +40,7 @@ rt.executePendingJobs();
 
 ## Building & Testing
 
-Requires CMake 3.24+ and a C++20 compiler. Dependencies resolve from existing targets, sibling checkouts (`../bronze`, `../broimage`, …), or are fetched at configure time (`-DFETCHCONTENT_SOURCE_DIR_<NAME>=<path>` overrides any path).
+Requires CMake 3.24+, a C++20 compiler, and OpenSSL on Linux/macOS (Homebrew OpenSSL is auto-detected on macOS). Dependencies resolve from existing targets, sibling checkouts (`../bronze`, `../broimage`, …), or are fetched at configure time (`-DFETCHCONTENT_SOURCE_DIR_<NAME>=<path>` overrides any path).
 
 ```bash
 git clone https://github.com/wlejon/brokit.git
@@ -52,7 +52,7 @@ Run tests (each JS test runs normally and under GC stress; pass `-LE gcstress` t
 
 ```bash
 ctest --test-dir brokit/build -C Release --output-on-failure
-./brokit/build/tests/Release/brokit_test.exe tests/js/test_url.js   # single file (Windows)
+./brokit/build/tests/Release/brokit_test.exe brokit/tests/js/test_url.js   # single file (Windows)
 ```
 
 ## Repository Layout
