@@ -12,8 +12,9 @@ namespace brokit::api {
 
 namespace {
 
-Value nativeBtoa(Value, std::span<const Value> a) {
-    std::string utf8 = ev::toUtf8(hasArg(a, 0) ? a[0] : ev::undefined());
+uint64_t nativeBtoaDirect(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    Value arg0 = argc > 0 ? Value::fromRawBits(argv[0]) : ev::undefined();
+    std::string utf8 = ev::toUtf8(arg0);
     std::vector<uint8_t> latin1;
     latin1.reserve(utf8.size());
     for (size_t i = 0; i < utf8.size(); ) {
@@ -26,7 +27,7 @@ Value nativeBtoa(Value, std::span<const Value> a) {
             if ((b1 & 0xC0) != 0x80) {
                 return throwDOMException(
                     "The string to be encoded contains characters outside of the Latin1 range.",
-                    "InvalidCharacterError");
+                    "InvalidCharacterError").rawBits();
             }
             uint32_t cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F);
             latin1.push_back(static_cast<uint8_t>(cp));
@@ -34,7 +35,7 @@ Value nativeBtoa(Value, std::span<const Value> a) {
         } else {
             return throwDOMException(
                 "The string to be encoded contains characters outside of the Latin1 range.",
-                "InvalidCharacterError");
+                "InvalidCharacterError").rawBits();
         }
     }
 
@@ -54,7 +55,7 @@ Value nativeBtoa(Value, std::span<const Value> a) {
         out.push_back((i + 1 < len) ? kBase64Chars[(triple >> 6) & 63] : '=');
         out.push_back((i + 2 < len) ? kBase64Chars[triple & 63] : '=');
     }
-    return ev::fromUtf8(out);
+    return ev::fromUtf8(out).rawBits();
 }
 
 int8_t decodeChar(char c) {
@@ -66,8 +67,9 @@ int8_t decodeChar(char c) {
     return -1;
 }
 
-Value nativeAtob(Value, std::span<const Value> a) {
-    std::string utf8 = ev::toUtf8(hasArg(a, 0) ? a[0] : ev::undefined());
+uint64_t nativeAtobDirect(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    Value arg0 = argc > 0 ? Value::fromRawBits(argv[0]) : ev::undefined();
+    std::string utf8 = ev::toUtf8(arg0);
     std::string clean;
     clean.reserve(utf8.size());
     for (char ch : utf8) {
@@ -79,7 +81,7 @@ Value nativeAtob(Value, std::span<const Value> a) {
     if (clean.length() % 4 == 1) {
         return throwDOMException(
             "The string to be decoded is not correctly encoded.",
-            "InvalidCharacterError");
+            "InvalidCharacterError").rawBits();
     }
 
     std::vector<uint8_t> decoded;
@@ -100,7 +102,7 @@ Value nativeAtob(Value, std::span<const Value> a) {
         if (d0 < 0 || d1 < 0 || (c2 != '=' && d2 < 0) || (c3 != '=' && d3 < 0) || (c2 == '=' && c3 != '=')) {
             return throwDOMException(
                 "The string to be decoded is not correctly encoded.",
-                "InvalidCharacterError");
+                "InvalidCharacterError").rawBits();
         }
 
         uint32_t triple = (static_cast<uint32_t>(d0) << 18) |
@@ -123,14 +125,14 @@ Value nativeAtob(Value, std::span<const Value> a) {
             outUtf8.push_back(static_cast<char>(0x80 | (byte & 0x3F)));
         }
     }
-    return ev::fromUtf8(outUtf8);
+    return ev::fromUtf8(outUtf8).rawBits();
 }
 
 } // namespace
 
 void installBase64() {
-    ev::Persistent btoaFn{ev::makeFunction(nativeBtoa, 1, "btoa")};
-    ev::Persistent atobFn{ev::makeFunction(nativeAtob, 1, "atob")};
+    ev::Persistent btoaFn{ev::makeDirectFunction(nativeBtoaDirect, 1, "btoa")};
+    ev::Persistent atobFn{ev::makeDirectFunction(nativeAtobDirect, 1, "atob")};
 
     ev::registerGlobal("btoa", btoaFn.get());
     ev::registerGlobal("atob", atobFn.get());

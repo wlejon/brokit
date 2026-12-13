@@ -27,54 +27,54 @@ static bool fillRandom(uint8_t* buf, size_t len)
                                        BCRYPT_USE_SYSTEM_PREFERRED_RNG);
     return BCRYPT_SUCCESS(status);
 #else
-    int fd = open("/dev/urandom", O_RDONLY);
+    static const int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
     size_t total = 0;
     while (total < len) {
         ssize_t n = read(fd, buf + total, len - total);
-        if (n <= 0) { close(fd); return false; }
+        if (n <= 0) return false;
         total += static_cast<size_t>(n);
     }
-    close(fd);
     return true;
 #endif
 }
 
-static bronze::Value getRandomValues(bronze::Value, std::span<const bronze::Value> a)
+static uint64_t getRandomValuesDirect(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv)
 {
-    if (a.empty()) return ev::throwTypeError("crypto.getRandomValues: expected TypedArray");
-    // The "_u8" read may allocate, so never hold a[0] in a local copy across it.
-    bronze::Value arg = a[0];
-    if (!ev::typedArrayInfo(a[0]) && ev::isObject(a[0])) {
-        bronze::Value u8 = ev::getProperty(a[0], "_u8");
-        arg = ev::isObject(u8) ? u8 : a[0];
+    if (argc == 0) return ev::throwTypeError("crypto.getRandomValues: expected TypedArray").rawBits();
+    // Root arg0 across potential "_u8" property read.
+    ev::Persistent arg0(Value::fromRawBits(argv[0]));
+    bronze::Value arg = arg0.get();
+    if (!ev::typedArrayInfo(arg) && ev::isObject(arg)) {
+        bronze::Value u8 = ev::getProperty(arg, "_u8");
+        arg = ev::isObject(u8) ? u8 : arg0.get();
     }
     auto info = ev::typedArrayInfo(arg);
-    if (!info) return ev::throwTypeError("crypto.getRandomValues: expected TypedArray");
+    if (!info) return ev::throwTypeError("crypto.getRandomValues: expected TypedArray").rawBits();
     // WebCrypto: only integer arrays (TypeMismatchError), at most 65536 bytes
     // (QuotaExceededError).
     if (info.elementKind == elements::Float16 || info.elementKind == elements::Float32 ||
         info.elementKind == elements::Float64) {
         return throwDOMException("crypto.getRandomValues: the array must be an integer TypedArray",
-                                 "TypeMismatchError");
+                                 "TypeMismatchError").rawBits();
     }
     if (info.byteLength > 65536) {
         return throwDOMException("crypto.getRandomValues: quota exceeded (max 65536 bytes)",
-                                 "QuotaExceededError");
+                                 "QuotaExceededError").rawBits();
     }
 
     if (info.byteLength > 0 && !fillRandom(info.data, info.byteLength)) {
-        return ev::throwTypeError("crypto.getRandomValues: OS RNG failed");
+        return ev::throwTypeError("crypto.getRandomValues: OS RNG failed").rawBits();
     }
 
-    return a[0];
+    return arg0.get().rawBits();
 }
 
-static bronze::Value randomUUID(bronze::Value, std::span<const bronze::Value>)
+static uint64_t randomUUIDDirect(uint64_t, uint64_t, uint32_t, const uint64_t*)
 {
     uint8_t bytes[16];
     if (!fillRandom(bytes, 16)) {
-        return ev::throwTypeError("crypto.randomUUID: OS RNG failed");
+        return ev::throwTypeError("crypto.randomUUID: OS RNG failed").rawBits();
     }
 
     bytes[6] = (bytes[6] & 0x0F) | 0x40;
@@ -89,7 +89,7 @@ static bronze::Value randomUUID(bronze::Value, std::span<const bronze::Value>)
              bytes[8], bytes[9],
              bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]);
 
-    return ev::fromUtf8(uuid);
+    return ev::fromUtf8(uuid).rawBits();
 }
 
 void installCrypto()
@@ -108,8 +108,8 @@ void installCrypto()
         if (!made.thrown && ev::isObject(made.value)) base.set(made.value);
     }
     ObjectBuilder b(base.get());
-    b.def("getRandomValues", 1, getRandomValues);
-    b.def("randomUUID", 0, randomUUID);
+    b.defDirect("getRandomValues", 1, getRandomValuesDirect);
+    b.defDirect("randomUUID", 0, randomUUIDDirect);
     ev::setGlobalValue("crypto", b.get(), ev::GlobalKind::Readonly);  // readonly attribute
 }
 
