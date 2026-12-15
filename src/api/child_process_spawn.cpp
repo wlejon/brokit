@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 
 #ifndef _WIN32
@@ -11,7 +12,7 @@ extern "C" char** environ;
 namespace brokit::api {
 
 static std::mutex g_childMutex;
-static std::unordered_map<int, std::unique_ptr<ChildHandle>> g_children;
+static std::unordered_map<int, std::shared_ptr<ChildHandle>> g_children;
 static std::atomic<int> g_nextChildId{1};
 
 // ---------------------------------------------------------------------------
@@ -176,8 +177,16 @@ bronze::Value js_spawnAsync(bronze::Value, std::span<const bronze::Value> a)
         line = commandLineFor(file, args);
     }
     if (auto r = checkSpawnAccess(line); !r.empty()) return throwAccessError(r, kSpawnDeniedCode);
+    if (!opts.stdoutFile.empty()) {
+        if (auto r = fsRefusal(opts.stdoutFile, FsAccess::Write); !r.empty())
+            return throwFsDenied(r, opts.stdoutFile);
+    }
+    if (!opts.stderrFile.empty()) {
+        if (auto r = fsRefusal(opts.stderrFile, FsAccess::Write); !r.empty())
+            return throwFsDenied(r, opts.stderrFile);
+    }
 
-    auto handle = std::make_unique<ChildHandle>();
+    auto handle = std::make_shared<ChildHandle>();
     handle->owner = std::this_thread::get_id();
     handle->detached = opts.detached;
 
@@ -309,6 +318,28 @@ bronze::Value js_spawnAsync(bronze::Value, std::span<const bronze::Value> a)
         return ev::throwTypeError("spawn failed: pipe");
     }
 
+    // Prepare argv and envp BEFORE fork() so the child performs no heap allocation.
+    std::string shellLine;
+    std::vector<char*> cArgv;
+    if (opts.shell) {
+        shellLine = file;
+        for (const auto& aItem : args) { shellLine += " "; shellLine += aItem; }
+        cArgv.push_back(const_cast<char*>("sh"));
+        cArgv.push_back(const_cast<char*>("-c"));
+        cArgv.push_back(const_cast<char*>(shellLine.c_str()));
+    } else {
+        cArgv.push_back(const_cast<char*>(file.c_str()));
+        for (const auto& aItem : args) cArgv.push_back(const_cast<char*>(aItem.c_str()));
+    }
+    cArgv.push_back(nullptr);
+    std::vector<std::string> envStrs;
+    std::vector<char*> envp;
+    if (opts.hasEnv) {
+        envStrs = buildEnvStrings(opts.env);
+        for (auto& s : envStrs) envp.push_back(const_cast<char*>(s.c_str()));
+        envp.push_back(nullptr);
+    }
+
     const pid_t parent = getpid();
     pid_t pid = fork();
     if (pid < 0) {
@@ -360,25 +391,7 @@ bronze::Value js_spawnAsync(bronze::Value, std::span<const bronze::Value> a)
             dup2(fd, STDERR_FILENO);
             close(fd);
         }
-        std::string shellLine;
-        std::vector<char*> cArgv;
-        if (opts.shell) {
-            shellLine = file;
-            for (auto& aItem : args) { shellLine += " "; shellLine += aItem; }
-            cArgv.push_back(const_cast<char*>("sh"));
-            cArgv.push_back(const_cast<char*>("-c"));
-            cArgv.push_back(const_cast<char*>(shellLine.c_str()));
-        } else {
-            cArgv.push_back(const_cast<char*>(file.c_str()));
-            for (auto& aItem : args) cArgv.push_back(const_cast<char*>(aItem.c_str()));
-        }
-        cArgv.push_back(nullptr);
-        std::vector<std::string> envStrs;
-        std::vector<char*> envp;
         if (opts.hasEnv) {
-            envStrs = buildEnvStrings(opts.env);
-            for (auto& s : envStrs) envp.push_back(const_cast<char*>(s.c_str()));
-            envp.push_back(nullptr);
             environ = envp.data();
         }
         execvp(opts.shell ? "/bin/sh" : file.c_str(), cArgv.data());
@@ -458,26 +471,34 @@ bronze::Value js_childPoll(bronze::Value, std::span<const bronze::Value> a)
     if (a.empty()) return ev::throwTypeError("childPoll: id required");
     int id = i32At(a, 0);
 
-    ChildHandle* h = nullptr;
+    std::shared_ptr<ChildHandle> h;
+    std::string revokedCopy;
+    bool alreadyReported = false;
+    int prevExitCode = 0;
+    std::string prevSig;
     {
         std::lock_guard<std::mutex> lock(g_childMutex);
         auto it = g_children.find(id);
         if (it == g_children.end()) {
             return ev::throwRangeError(("childPoll: unknown child id " + std::to_string(id)).c_str());
         }
-        h = it->second.get();
+        h = it->second;
+        alreadyReported = h->exitReported;
+        prevExitCode = h->exitCode;
+        prevSig = h->signal;
+        revokedCopy = h->revokedBy;
     }
 
-    auto exitInfo = [&](int code, const std::string& sig) {
+    auto exitInfo = [&](int code, const std::string& sig, const std::string& revoked) {
         ObjectBuilder obj;
         obj.set("exitCode", ev::fromDouble(code));
         if (sig.empty()) obj.set("signal", ev::null());
         else             obj.set("signal", ev::fromUtf8(sig));
-        if (!h->revokedBy.empty()) obj.set("revoked", newAccessError(h->revokedBy, kSpawnDeniedCode));
+        if (!revoked.empty()) obj.set("revoked", newAccessError(revoked, kSpawnDeniedCode));
         return obj.get();
     };
 
-    if (h->exitReported) return exitInfo(h->exitCode, h->signal);
+    if (alreadyReported) return exitInfo(prevExitCode, prevSig, revokedCopy);
 
 #ifdef _WIN32
     DWORD status = WaitForSingleObject(h->process, 0);
@@ -506,18 +527,22 @@ bronze::Value js_childPoll(bronze::Value, std::span<const bronze::Value> a)
     }
 #endif
 
-    h->exitCode = exitCode;
-    h->signal = sig;
-    h->exitReported = true;
-    releaseHeldAccess(h->held);
-
-    bronze::Value obj = exitInfo(exitCode, sig);
-
-    if (!h->piped) {
+    uint64_t heldToRelease = 0;
+    {
         std::lock_guard<std::mutex> lock(g_childMutex);
-        g_children.erase(id);
+        h->exitCode = exitCode;
+        h->signal = sig;
+        h->exitReported = true;
+        revokedCopy = h->revokedBy;
+        heldToRelease = h->held;
+        h->held = 0;
+        if (!h->piped) {
+            g_children.erase(id);
+        }
     }
-    return obj;
+    releaseHeldAccess(heldToRelease);
+
+    return exitInfo(exitCode, sig, revokedCopy);
 }
 
 // __brokit_cp_childRead(id)
@@ -526,13 +551,13 @@ bronze::Value js_childRead(bronze::Value, std::span<const bronze::Value> a)
     if (a.empty()) return ev::throwTypeError("childRead: id required");
     int id = i32At(a, 0);
 
-    ChildHandle* h = nullptr;
+    std::shared_ptr<ChildHandle> h;
     {
         std::lock_guard<std::mutex> lock(g_childMutex);
         auto it = g_children.find(id);
         if (it == g_children.end())
             return ev::throwRangeError(("childRead: unknown child id " + std::to_string(id)).c_str());
-        h = it->second.get();
+        h = it->second;
     }
     if (!h->piped)
         return ev::throwTypeError(("childRead: child " + std::to_string(id) + " was not spawned with stdio:'pipe'").c_str());
@@ -568,32 +593,31 @@ bronze::Value js_childWrite(bronze::Value, std::span<const bronze::Value> a)
     if (a.size() < 2) return ev::throwTypeError("childWrite: id and data required");
     int id = i32At(a, 0);
 
-    ChildHandle* h = nullptr;
+    // Extract JS payload BEFORE looking up the handle so a getter cannot invalidate it.
+    std::vector<uint8_t> payload;
+    if (auto info = ev::typedArrayInfo(a[1])) {
+        if (info.data && info.byteLength) payload.assign(info.data, info.data + info.byteLength);
+    } else if (auto infoAb = ev::arrayBufferInfo(a[1])) {
+        if (infoAb.data && infoAb.byteLength) payload.assign(infoAb.data, infoAb.data + infoAb.byteLength);
+    } else {
+        std::string tmp = ev::toUtf8(a[1]);
+        payload.assign(tmp.begin(), tmp.end());
+    }
+
+    std::shared_ptr<ChildHandle> h;
     {
         std::lock_guard<std::mutex> lock(g_childMutex);
         auto it = g_children.find(id);
         if (it == g_children.end())
             return ev::throwRangeError(("childWrite: unknown child id " + std::to_string(id)).c_str());
-        h = it->second.get();
+        h = it->second;
     }
     if (!h->piped)
         return ev::throwTypeError(("childWrite: child " + std::to_string(id) + " was not spawned with stdio:'pipe'").c_str());
 
-    const uint8_t* bytes = nullptr;
-    size_t len = 0;
-    std::string tmp;
-    if (auto info = ev::typedArrayInfo(a[1])) {
-        bytes = info.data;
-        len = info.byteLength;
-    } else if (auto infoAb = ev::arrayBufferInfo(a[1])) {
-        bytes = infoAb.data;
-        len = infoAb.byteLength;
-    } else {
-        tmp = ev::toUtf8(a[1]);
-        bytes = reinterpret_cast<const uint8_t*>(tmp.data());
-        len = tmp.size();
-    }
-    if (!bytes) return ev::fromDouble(0);
+    const uint8_t* bytes = payload.data();
+    const size_t len = payload.size();
+    if (len == 0) return ev::fromDouble(0);
 
     std::lock_guard<std::mutex> lock(h->stdinMutex);
     size_t written = 0;
@@ -627,10 +651,14 @@ bronze::Value js_childCloseStdin(bronze::Value, std::span<const bronze::Value> a
     if (a.empty()) return ev::throwTypeError("childCloseStdin: id required");
     int id = i32At(a, 0);
 
-    std::lock_guard<std::mutex> lock(g_childMutex);
-    auto it = g_children.find(id);
-    if (it == g_children.end()) return ev::fromBool(false);
-    it->second->closeStdin();
+    std::shared_ptr<ChildHandle> h;
+    {
+        std::lock_guard<std::mutex> lock(g_childMutex);
+        auto it = g_children.find(id);
+        if (it == g_children.end()) return ev::fromBool(false);
+        h = it->second;
+    }
+    h->closeStdin();
     return ev::fromBool(true);
 }
 
@@ -640,7 +668,7 @@ bronze::Value js_childRelease(bronze::Value, std::span<const bronze::Value> a)
     if (a.empty()) return ev::throwTypeError("childRelease: id required");
     int id = i32At(a, 0);
 
-    std::unique_ptr<ChildHandle> doomed;
+    std::shared_ptr<ChildHandle> doomed;
     {
         std::lock_guard<std::mutex> lock(g_childMutex);
         auto it = g_children.find(id);
@@ -656,25 +684,27 @@ bronze::Value js_childKill(bronze::Value, std::span<const bronze::Value> a)
 {
     if (a.empty()) return ev::throwTypeError("childKill: id required");
     int id = i32At(a, 0);
-
-    std::lock_guard<std::mutex> lock(g_childMutex);
-    auto it = g_children.find(id);
-    if (it == g_children.end()) return ev::fromBool(false);
-    ChildHandle* h = it->second.get();
-#ifdef _WIN32
-    TerminateProcess(h->process, 1);
-#else
-    // Any of Node's signal names, or a number; an unknown name is SIGTERM.
+#ifndef _WIN32
     int sig = SIGTERM;
     if (a.size() >= 2 && ev::isString(a[1])) {
         std::string s = ev::toUtf8(a[1]);
         const int n = signalNumber(s.c_str());
         if (n > 0) sig = n;
     } else if (a.size() >= 2 && ev::isNumber(a[1])) {
-        const int n = int(ev::toDouble(a[1]));
-        if (n > 0) sig = n;
+        const double d = ev::toDouble(a[1]);
+        if (std::isfinite(d) && d > 0 && d <= 1024) sig = int(d);
     }
-    ::kill(h->pid, sig);
+#endif
+
+    std::lock_guard<std::mutex> lock(g_childMutex);
+    auto it = g_children.find(id);
+    if (it == g_children.end()) return ev::fromBool(false);
+    ChildHandle* h = it->second.get();
+    if (h->exitReported) return ev::fromBool(false);
+#ifdef _WIN32
+    if (h->process) TerminateProcess(h->process, 1);
+#else
+    if (h->pid > 0) ::kill(h->pid, sig);
 #endif
     return ev::fromBool(true);
 }
@@ -682,7 +712,7 @@ bronze::Value js_childKill(bronze::Value, std::span<const bronze::Value> a)
 void resetChildProcesses()
 {
     const std::thread::id self = std::this_thread::get_id();
-    std::vector<std::unique_ptr<ChildHandle>> doomed;
+    std::vector<std::shared_ptr<ChildHandle>> doomed;
     {
         std::lock_guard<std::mutex> lock(g_childMutex);
         for (auto it = g_children.begin(); it != g_children.end();) {

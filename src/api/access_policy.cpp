@@ -47,13 +47,18 @@ std::string checkNetAccess(const std::string& url)
 std::string absoluteFsPath(const std::string& path)
 {
     std::error_code ec;
-    fs::path abs = fs::absolute(u8p(path), ec);
-    if (ec) abs = u8p(path);
+    fs::path p = u8p(path);
+    fs::path canon = fs::weakly_canonical(p, ec);
+    if (!ec) return u8s(canon);
+    ec.clear();
+    fs::path abs = fs::absolute(p, ec);
+    if (ec) abs = p;
     return u8s(abs.lexically_normal());
 }
 
 std::string fsRefusal(const std::string& resolved, FsAccess access)
 {
+    if (resolved.find('\0') != std::string::npos) return "path contains NUL byte";
     if (!accessPolicyActive()) return {};
     return checkFsAccess(absoluteFsPath(resolved), access);
 }

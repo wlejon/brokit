@@ -132,9 +132,15 @@ std::vector<uint8_t> collectParts(Value partsValue) {
     ev::Persistent parts(partsValue);
     Value lenV = ev::getProperty(parts.get(), "length");
     if (ev::isUndefined(lenV) || ev::isObject(lenV)) return out;
-    uint32_t len = saturateU32(ev::toDouble(lenV));
+    constexpr uint32_t kMaxBlobParts = 65536u;
+    constexpr size_t kMaxBlobBytes = 512u * 1024u * 1024u;
+    uint32_t len = (std::min)(saturateU32(ev::toDouble(lenV)), kMaxBlobParts);
     for (uint32_t i = 0; i < len; ++i) {
         appendPart(out, ev::getElement(parts.get(), i));
+        if (out.size() > kMaxBlobBytes) {
+            out.resize(kMaxBlobBytes);
+            break;
+        }
     }
     return out;
 }

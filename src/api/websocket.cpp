@@ -160,6 +160,8 @@ static bronze::Value js_ws_connect(bronze::Value, std::span<const bronze::Value>
     }
 
     curl_easy_setopt(conn->easy, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(conn->easy, CURLOPT_PROTOCOLS_STR, "http,https,ws,wss");
+    curl_easy_setopt(conn->easy, CURLOPT_REDIR_PROTOCOLS_STR, "http,https,ws,wss");
     curl_easy_setopt(conn->easy, CURLOPT_CONNECT_ONLY, 2L); // WebSocket upgrade
     curl_easy_setopt(conn->easy, CURLOPT_WRITEFUNCTION, wsWriteCallback);
     curl_easy_setopt(conn->easy, CURLOPT_FOLLOWLOCATION, 1L);
@@ -167,6 +169,13 @@ static bronze::Value js_ws_connect(bronze::Value, std::span<const bronze::Value>
     curl_easy_setopt(conn->easy, CURLOPT_USERAGENT, "brokit/0.5");
 
     if (!protocols.empty()) {
+        for (unsigned char c : protocols) {
+            if (c == '\r' || c == '\n' || c == '\0') {
+                curl_easy_cleanup(conn->easy);
+                delete conn;
+                return ev::throwTypeError("ws_connect: invalid WebSocket subprotocol");
+            }
+        }
         // Set WebSocket sub-protocols via headers
         std::string header = "Sec-WebSocket-Protocol: " + protocols;
         conn->headers = curl_slist_append(conn->headers, header.c_str());
@@ -224,18 +233,12 @@ static bronze::Value js_ws_send(bronze::Value, std::span<const bronze::Value> ar
     if (args.size() < 2) return ev::fromBool(false);
 
     int id = reader.getInt(0, 0);
-    auto it = g_ws_conns.find(id);
-    if (it == g_ws_conns.end() || it->second->state != 1) return ev::fromBool(false);
-
-    WSConnection* conn = it->second;
     bool binary = reader.getBool(2, false);
-    bronze::Value dataVal = reader.get(1);
 
-    CURLcode rc = CURLE_OK;
-
+    // Extract payload BEFORE looking up conn so JS getters cannot close/free conn mid-call.
+    std::vector<uint8_t> payload;
     if (binary) {
-        // The "_u8" read may allocate: re-read args[1] after it rather than
-        // trusting the earlier copy.
+        bronze::Value dataVal = args[1];
         if (!ev::typedArrayInfo(args[1]) && !ev::arrayBufferInfo(args[1]) && ev::isObject(args[1])) {
             bronze::Value u8 = ev::getProperty(args[1], "_u8");
             dataVal = ev::isObject(u8) ? u8 : args[1];
@@ -243,19 +246,25 @@ static bronze::Value js_ws_send(bronze::Value, std::span<const bronze::Value> ar
         const uint8_t* blobData = nullptr;
         size_t blobLen = 0;
         if (auto info = ev::typedArrayInfo(dataVal)) {
-            rc = ws_send_all(conn->easy, info.data, info.byteLength, CURLWS_BINARY);
+            if (info.data && info.byteLength) payload.assign(info.data, info.data + info.byteLength);
         } else if (auto info = ev::arrayBufferInfo(dataVal)) {
-            rc = ws_send_all(conn->easy, info.data, info.byteLength, CURLWS_BINARY);
+            if (info.data && info.byteLength) payload.assign(info.data, info.data + info.byteLength);
         } else if (blobBytes(dataVal, &blobData, &blobLen)) {
-            rc = ws_send_all(conn->easy, blobData, blobLen, CURLWS_BINARY);
+            if (blobData && blobLen) payload.assign(blobData, blobData + blobLen);
         } else {
             return ev::fromBool(false);
         }
     } else {
-        std::string str = ev::toUtf8(dataVal);
-        rc = ws_send_all(conn->easy, str.data(), str.size(), CURLWS_TEXT);
+        std::string str = ev::toUtf8(args[1]);
+        payload.assign(str.begin(), str.end());
     }
 
+    auto it = g_ws_conns.find(id);
+    if (it == g_ws_conns.end() || it->second->state != 1) return ev::fromBool(false);
+    WSConnection* conn = it->second;
+
+    CURLcode rc = ws_send_all(conn->easy, payload.data(), payload.size(),
+                              binary ? CURLWS_BINARY : CURLWS_TEXT);
     return ev::fromBool(rc == CURLE_OK);
 }
 

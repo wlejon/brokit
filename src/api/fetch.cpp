@@ -66,6 +66,10 @@ struct FetchRequest {
 
     ~FetchRequest() {
         releaseHeldAccess(held);
+        if (easy) {
+            curl_easy_cleanup(easy);
+            easy = nullptr;
+        }
         if (requestHeaders) curl_slist_free_all(requestHeaders);
     }
 };
@@ -411,25 +415,38 @@ static bronze::Value js_fetch_tick(bronze::Value, std::span<const bronze::Value>
     curl_multi_perform(s.multi, &running);
 
     // Phase 1: resolve streaming responses that have received data.
-    for (FetchRequest* req : s.pending) {
-        if (!req->headersResolved && req->hasReceivedData) {
+    // Snapshot stream IDs before invoking JS callbacks so reentrant abort/fetch cannot invalidate iterators.
+    std::vector<int> pendingIds;
+    pendingIds.reserve(s.pending.size());
+    for (FetchRequest* req : s.pending) pendingIds.push_back(req->streamId);
+    for (int id : pendingIds) {
+        auto it = s.streams.find(id);
+        if (it == s.streams.end()) continue;
+        FetchRequest* req = it->second.get();
+        if (req && req->easy && !req->headersResolved && req->hasReceivedData) {
             curl_easy_getinfo(req->easy, CURLINFO_RESPONSE_CODE, &req->statusCode);
             char* effectiveUrl = nullptr;
             curl_easy_getinfo(req->easy, CURLINFO_EFFECTIVE_URL, &effectiveUrl);
             if (effectiveUrl) req->url = effectiveUrl;
 
+            req->headersResolved = true;
             bronze::Value response = buildStreamingResponse(req);
             if (req->promise.valid()) {
-                ev::resolvePromise(req->promise.get(), response);
+                PersistentSlot p = std::move(req->promise);
                 req->promise.reset();
+                ev::resolvePromise(p.get(), response);
             }
-            req->headersResolved = true;
         }
     }
 
-    // Phase 2: notify waiting stream readers.
-    for (auto& [id, reqOwn] : s.streams) {
-        FetchRequest* req = reqOwn.get();
+    // Phase 2: notify waiting stream readers (snapshot IDs first).
+    std::vector<int> streamIds;
+    streamIds.reserve(s.streams.size());
+    for (const auto& [id, reqOwn] : s.streams) streamIds.push_back(id);
+    for (int id : streamIds) {
+        auto it = s.streams.find(id);
+        if (it == s.streams.end()) continue;
+        FetchRequest* req = it->second.get();
         if (!req) continue;
         if ((!req->chunks.empty() || req->bodyComplete) && req->waitCallback.valid()) {
             PersistentSlot cb = std::move(req->waitCallback);
@@ -643,10 +660,20 @@ static bronze::Value js_fetch(bronze::Value, std::span<const bronze::Value> args
             req->redirect = r;
             if (r == "error" || r == "manual") curl_easy_setopt(req->easy, CURLOPT_FOLLOWLOCATION, 0L);
         }
+        auto hasHeaderCtrl = [](const std::string& sv) {
+            for (unsigned char c : sv) {
+                if (c == '\r' || c == '\n' || c == '\0') return true;
+            }
+            return false;
+        };
+
         bronze::Value refVal = ev::getProperty(opt, "referrer");
         if (ev::isUndefined(refVal)) refVal = ev::getProperty(opt, "referer");
         if (ev::isString(refVal)) {
             req->referrer = ev::toUtf8(refVal);
+            if (hasHeaderCtrl(req->referrer)) {
+                return ev::throwTypeError("fetch: invalid referrer header");
+            }
             if (!req->referrer.empty() && req->referrer != "no-referrer") {
                 curl_easy_setopt(req->easy, CURLOPT_REFERER, req->referrer.c_str());
             } else if (req->referrer == "no-referrer") {
@@ -657,6 +684,9 @@ static bronze::Value js_fetch(bronze::Value, std::span<const bronze::Value> args
         bronze::Value methodVal = ev::getProperty(opt, "method");
         if (ev::isString(methodVal)) {
             std::string method = ev::toUtf8(methodVal);
+            if (method.empty() || hasHeaderCtrl(method) || method.find(' ') != std::string::npos) {
+                return ev::throwTypeError("fetch: invalid HTTP method");
+            }
             curl_easy_setopt(req->easy, CURLOPT_CUSTOMREQUEST, method.c_str());
             if (method == "POST" || method == "PUT" || method == "PATCH") {
                 curl_easy_setopt(req->easy, CURLOPT_POST, 1L);
@@ -678,7 +708,12 @@ static bronze::Value js_fetch(bronze::Value, std::span<const bronze::Value> args
                         std::string key = ev::toUtf8(k);
                         bronze::Value val = ev::getProperty(headersVal.get(), key);
                         if (ev::isString(val)) {
-                            std::string line = key + ": " + ev::toUtf8(val);
+                            std::string v = ev::toUtf8(val);
+                            if (key.empty() || hasHeaderCtrl(key) || key.find(':') != std::string::npos ||
+                                hasHeaderCtrl(v)) {
+                                return ev::throwTypeError("fetch: invalid HTTP header");
+                            }
+                            std::string line = key + ": " + v;
                             req->requestHeaders = curl_slist_append(req->requestHeaders, line.c_str());
                         }
                     }

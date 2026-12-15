@@ -16,6 +16,7 @@
 #include "api/object_builder.h"
 
 #include <algorithm>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -671,8 +672,12 @@ bronze::Value js_fs_async(bronze::Value, std::span<const bronze::Value> a)
         const double mtimeSec = a.size() > 3 ? ev::toDouble(a[3]) : 0.0;
         std::string p;
         bool writable = false;
-        if (!flushFdForSync(fd, p, writable)) {
+        if (!std::isfinite(atimeSec) || !std::isfinite(mtimeSec)) {
+            work = []() -> Result { return errorOf("EINVAL", "futime", "", "invalid timestamp"); };
+        } else if (!flushFdForSync(fd, p, writable)) {
             work = []() -> Result { return errorOf("EBADF", "futime", "", "bad file descriptor"); };
+        } else if (!writable) {
+            work = []() -> Result { return errorOf("EACCES", "futime", "", "file descriptor is not writable"); };
         } else {
             work = [p, atimeSec, mtimeSec]() -> Result {
                 std::error_code ec = utimesPath(p, atimeSec, mtimeSec, /*follow=*/true);

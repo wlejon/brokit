@@ -77,10 +77,12 @@ static bronze::Value load_file_module(const std::string& spec)
     for (const std::string& cand : {s, s + ".js", s + ".ts", s + ".json",
                                     (p / "index.js").string(),
                                     (p / "index.ts").string()}) {
+        if (auto r = fsRefusal(cand, FsAccess::Read); !r.empty()) return throwFsDenied(r, cand);
         if (fs::is_regular_file(cand, ec)) { found = cand; break; }
     }
     if (found.empty() && s.size() > 3 && s.compare(s.size() - 3, 3, ".js") == 0) {
         const std::string tsCand = s.substr(0, s.size() - 3) + ".ts";
+        if (auto r = fsRefusal(tsCand, FsAccess::Read); !r.empty()) return throwFsDenied(r, tsCand);
         if (fs::is_regular_file(tsCand, ec)) found = tsCand;
     }
     if (found.empty()) {
@@ -133,21 +135,24 @@ static bronze::Value load_file_module(const std::string& spec)
 
     RequireDirGuard guard{fs::path(dir)};
 
-    std::string escapedFile;
-    for (char c : file) {
-        if (c == '\\') escapedFile += "\\\\";
-        else if (c == '"') escapedFile += "\\\"";
-        else escapedFile += c;
-    }
+    auto escapeJsString = [](const std::string& in) -> std::string {
+        std::string out;
+        out.reserve(in.size() + 8);
+        for (unsigned char c : in) {
+            if (c == '\\') out += "\\\\";
+            else if (c == '"') out += "\\\"";
+            else if (c == '\n') out += "\\n";
+            else if (c == '\r') out += "\\r";
+            else if (c == '\0') out += "\\0";
+            else out += static_cast<char>(c);
+        }
+        return out;
+    };
+    const std::string escapedFile = escapeJsString(file);
     // UTF-8 (what __brokit_require_in decodes), not the ANSI code page
     // path::string() gives on Windows
     const std::u8string dirU8 = found.parent_path().u8string();
-    std::string escapedDir;
-    for (char c : std::string(dirU8.begin(), dirU8.end())) {
-        if (c == '\\') escapedDir += "\\\\";
-        else if (c == '"') escapedDir += "\\\"";
-        else escapedDir += c;
-    }
+    const std::string escapedDir = escapeJsString(std::string(dirU8.begin(), dirU8.end()));
 
     std::string wrapped =
         "(function() {\n"

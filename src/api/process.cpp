@@ -12,6 +12,7 @@ extern "C" void bronze_process_main();
 #include "embed/embed_access.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -144,12 +145,16 @@ Value js_process_kill(Value, std::span<const Value> a) {
     if (!hasArg(a, 0) || !ev::isNumber(a[0]))
         return ev::throwTypeError("The \"pid\" argument must be of type number");
     const double pidD = ev::toDouble(a[0]);
-    if (!(pidD == pidD) || pidD != double(int64_t(pidD)))
+    if (!std::isfinite(pidD) || pidD < -2147483648.0 || pidD > 2147483647.0 ||
+        pidD != double(int64_t(pidD)))
         return ev::throwTypeError("The \"pid\" argument must be an integer");
     int sig = signalNumber("SIGTERM");
     if (hasArg(a, 1) && !ev::isUndefined(a[1]) && !ev::isNull(a[1])) {
         if (ev::isNumber(a[1])) {
-            sig = int(ev::toDouble(a[1]));
+            const double sigD = ev::toDouble(a[1]);
+            if (!std::isfinite(sigD) || sigD < 0.0 || sigD > 1024.0 || sigD != double(int(sigD)))
+                return ev::throwRangeError("Invalid signal number");
+            sig = int(sigD);
         } else if (ev::isString(a[1])) {
             std::string name = ev::toUtf8(a[1]);
             sig = signalNumber(name.c_str());
@@ -157,6 +162,10 @@ Value js_process_kill(Value, std::span<const Value> a) {
         } else {
             return ev::throwTypeError("The \"signal\" argument must be of type string or number");
         }
+    }
+    if (accessPolicyActive()) {
+        const std::string subj = "kill " + std::to_string(int64_t(pidD));
+        if (auto r = checkSpawnAccess(subj); !r.empty()) return throwAccessError(r, kSpawnDeniedCode);
     }
 #ifdef _WIN32
     constexpr int ESRCH_ = 3, EPERM_ = 1, ENOSYS_ = 40, EINVAL_ = 22;

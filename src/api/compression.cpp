@@ -110,6 +110,7 @@ static bool pumpDeflate(CodecState* st, int flush, std::vector<uint8_t>& out)
 
 static bool pumpInflate(CodecState* st, std::vector<uint8_t>& out, bool& streamEnd)
 {
+    constexpr size_t kMaxInflateBytes = 256u * 1024u * 1024u;
     uint8_t buf[16384];
     streamEnd = false;
     for (;;) {
@@ -118,6 +119,9 @@ static bool pumpInflate(CodecState* st, std::vector<uint8_t>& out, bool& streamE
         int rc = mz_inflate(&st->strm, MZ_NO_FLUSH);
         size_t written = sizeof(buf) - st->strm.avail_out;
         if (written > 0) {
+            if (st->totalOut > kMaxInflateBytes || written > kMaxInflateBytes - st->totalOut) {
+                return false;
+            }
             out.insert(out.end(), buf, buf + written);
             if (st->format == Format::Gzip) st->crcOut = mz_crc32(st->crcOut, buf, written); // only gzip's trailer checks it
             st->totalOut += written;

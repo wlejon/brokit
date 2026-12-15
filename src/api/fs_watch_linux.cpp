@@ -115,7 +115,7 @@ void watcherLoop(FsWatcher* self, LinuxState* st)
 
                     auto it = st->wdToRel.find(ev->wd);
                     if (it == st->wdToRel.end()) continue;
-                    const std::string& rel = it->second;
+                    const std::string rel = it->second;
 
                     const char* name = ev->len > 0 ? ev->name : "";
 

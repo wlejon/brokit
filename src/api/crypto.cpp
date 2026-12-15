@@ -11,6 +11,7 @@
 #include <bcrypt.h>
 #pragma comment(lib, "bcrypt.lib")
 #else
+#include <cerrno>
 #include <fcntl.h>
 #include <unistd.h>
 #endif
@@ -32,6 +33,7 @@ static bool fillRandom(uint8_t* buf, size_t len)
     size_t total = 0;
     while (total < len) {
         ssize_t n = read(fd, buf + total, len - total);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
         total += static_cast<size_t>(n);
     }

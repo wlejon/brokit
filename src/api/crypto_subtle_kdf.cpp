@@ -12,6 +12,7 @@
 #include <bcrypt.h>
 #pragma comment(lib, "bcrypt.lib")
 #else
+#include <cerrno>
 #include <fcntl.h>
 #include <unistd.h>
 #include <openssl/evp.h>
@@ -31,11 +32,12 @@ bool fillRandom(uint8_t* buf, size_t len)
                                       BCRYPT_USE_SYSTEM_PREFERRED_RNG);
     return BCRYPT_SUCCESS(status);
 #else
-    int fd = open("/dev/urandom", O_RDONLY);
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
     size_t total = 0;
     while (total < len) {
         ssize_t n = read(fd, buf + total, len - total);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) { close(fd); return false; }
         total += static_cast<size_t>(n);
     }

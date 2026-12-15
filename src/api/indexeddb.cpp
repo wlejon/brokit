@@ -1,4 +1,5 @@
 #include "api/api.h"
+#include "api/access_policy.h"
 #include "api/arg_reader.h"
 #include "api/object_builder.h"
 
@@ -128,6 +129,11 @@ static bronze::Value js_idb_open(bronze::Value, std::span<const bronze::Value> a
     ArgReader reader(args);
     std::string dbName = reader.getString(0, "");
     int requestedVersion = reader.getInt(1, 1);
+
+    const std::string path = dbPath(dbName);
+    if (auto r = fsRefusal(path, FsAccess::Write); !r.empty()) {
+        return throwFsDenied(r, path);
+    }
 
     sqlite3* db = openDb(dbName);
     if (!db) {
@@ -428,6 +434,11 @@ static bronze::Value js_idb_delete_db(bronze::Value, std::span<const bronze::Val
     ArgReader reader(args);
     std::string dbName = reader.getString(0, "");
 
+    std::string path = dbPath(dbName);
+    if (auto r = fsRefusal(path, FsAccess::Write); !r.empty()) {
+        return throwFsDenied(r, path);
+    }
+
     // Close if open
     auto it = g_idbState.dbs.find(dbName);
     if (it != g_idbState.dbs.end()) {
@@ -436,7 +447,6 @@ static bronze::Value js_idb_delete_db(bronze::Value, std::span<const bronze::Val
     }
 
     // Delete the file
-    std::string path = dbPath(dbName);
     remove(path.c_str());
     // Also remove WAL and SHM files
     remove((path + "-wal").c_str());

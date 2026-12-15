@@ -18,7 +18,11 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <cstdlib>
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -100,9 +104,29 @@ std::string scratchTag(uint64_t id)
 // orphan or still mapped by a long-running sibling, and a mapped file simply
 // refuses the remove. Files younger than that may belong to a sibling that is
 // between writing its image and loading it, so they are left alone.
+#ifndef _WIN32
+fs::path privateScratchDir()
+{
+    static fs::path dir = []() -> fs::path {
+        std::error_code ec;
+        fs::path base = fs::temp_directory_path(ec);
+        if (ec || base.empty()) base = "/tmp";
+        std::string tmpl = (base / "brokit_build_XXXXXX").string();
+        std::vector<char> buf(tmpl.begin(), tmpl.end());
+        buf.push_back('\0');
+        char* created = ::mkdtemp(buf.data());
+        if (!created) return base / "brokit_build";
+        ::chmod(created, 0700);
+        return fs::path(created);
+    }();
+    return dir;
+}
+#endif
+
 void sweepStaleScratch()
 {
     if (g_scratchSwept.exchange(true, std::memory_order_acq_rel)) return;
+#ifdef _WIN32
     std::error_code ec;
     const fs::path scratchDir = fs::temp_directory_path(ec) / "brokit_build";
     if (ec || !fs::is_directory(scratchDir, ec)) return;
@@ -114,6 +138,7 @@ void sweepStaleScratch()
         if (ec || stamp > cutoff) continue;
         fs::remove(entry.path(), ec);
     }
+#endif
 }
 
 } // namespace
@@ -161,7 +186,7 @@ bool Runtime::loadModule(const std::string& modulePath)
     {
         fs::path p(modulePath);
         std::error_code ec;
-        fs::path scratchDir = fs::temp_directory_path() / "brokit_build";
+        fs::path scratchDir = privateScratchDir();
         if (fs::equivalent(p.parent_path(), scratchDir, ec)) fs::remove(p, ec);
     }
 #endif
@@ -209,8 +234,12 @@ bool Runtime::loadFile(const std::string& path)
     }
 
     // Compile .js to a loadable shared library module
+#ifdef _WIN32
     fs::path scratchDir = fs::temp_directory_path() / "brokit_build";
     fs::create_directories(scratchDir);
+#else
+    fs::path scratchDir = privateScratchDir();
+#endif
 
     std::error_code ec;
     fs::path absPath = fs::absolute(p, ec);
@@ -253,12 +282,17 @@ bool Runtime::loadFile(const std::string& path)
 
 bool Runtime::eval(const std::string& code, const std::string& filename)
 {
+#ifdef _WIN32
     fs::path scratchDir = fs::temp_directory_path() / "brokit_build";
     fs::create_directories(scratchDir);
+#else
+    fs::path scratchDir = privateScratchDir();
+#endif
 
     fs::path tempJs = scratchDir /
         ("eval_" + scratchTag(g_evalCounter.fetch_add(1, std::memory_order_relaxed)) + ".js");
 
+#ifdef _WIN32
     std::ofstream out(tempJs, std::ios::out | std::ios::binary);
     if (!out) {
         log(LogLevel::Error, "eval: failed to create temporary script file: %s", tempJs.string().c_str());
@@ -266,6 +300,26 @@ bool Runtime::eval(const std::string& code, const std::string& filename)
     }
     out << code;
     out.close();
+#else
+    int fd = ::open(tempJs.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        log(LogLevel::Error, "eval: failed to create temporary script file: %s", tempJs.string().c_str());
+        return false;
+    }
+    size_t written = 0;
+    while (written < code.size()) {
+        ssize_t n = ::write(fd, code.data() + written, code.size() - written);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            ::close(fd);
+            ::unlink(tempJs.c_str());
+            log(LogLevel::Error, "eval: failed to write temporary script file: %s", tempJs.string().c_str());
+            return false;
+        }
+        written += static_cast<size_t>(n);
+    }
+    ::close(fd);
+#endif
 
     bool ok = loadFile(tempJs.string());
 

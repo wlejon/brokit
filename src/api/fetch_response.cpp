@@ -1,4 +1,5 @@
 #include "api/api.h"
+#include "api/access_policy.h"
 #include "api/arg_reader.h"
 #include "api/fetch_internal.h"
 #include "api/object_builder.h"
@@ -147,6 +148,7 @@ std::string resolveLocalPath(const std::string& url)
 
     if (clean.size() >= 2 && clean[1] == ':') return clean;
     if (!clean.empty() && (clean[0] == '/' || clean[0] == '\\')) {
+        if (!fsRefusal(clean, FsAccess::Read).empty()) return clean;
         std::ifstream absTest(clean, std::ios::binary);
         if (absTest.good()) return clean;
         clean = clean.substr(1);
@@ -169,8 +171,10 @@ std::string resolveLocalPath(const std::string& url)
                     if (!candidate.empty() && candidate.back() != '/' && candidate.back() != '\\')
                         candidate += '/';
                     candidate += clean;
-                    std::ifstream test(candidate, std::ios::binary);
-                    if (test.good()) return candidate;
+                    if (fsRefusal(candidate, FsAccess::Read).empty()) {
+                        std::ifstream test(candidate, std::ios::binary);
+                        if (test.good()) return candidate;
+                    }
                 }
             }
         }
@@ -182,8 +186,10 @@ std::string resolveLocalPath(const std::string& url)
         if (!candidate.empty() && candidate.back() != '/' && candidate.back() != '\\')
             candidate += '/';
         candidate += clean;
-        std::ifstream test(candidate, std::ios::binary);
-        if (test.good()) return candidate;
+        if (fsRefusal(candidate, FsAccess::Read).empty()) {
+            std::ifstream test(candidate, std::ios::binary);
+            if (test.good()) return candidate;
+        }
         if (first.empty()) first = candidate;
     }
 
@@ -364,9 +370,23 @@ bronze::Value buildFileResponse(const std::string& url, const std::string& resol
     }
 
     auto size = file.tellg();
+    constexpr std::streamoff kMaxFileResponseBytes = 256 * 1024 * 1024;
+    if (size < 0 || size > kMaxFileResponseBytes) {
+        ObjectBuilder resp;
+        resp.set("status", 404.0);
+        resp.set("statusText", "Not Found");
+        resp.set("ok", false);
+        resp.set("url", url);
+        resp.set("headers", buildHeaders({}));
+        callInternal("applyNotFoundBody", std::array<bronze::Value, 1>{resp.build()});
+        return resp.build();
+    }
     file.seekg(0, std::ios::beg);
     std::vector<uint8_t> data(static_cast<size_t>(size));
-    file.read(reinterpret_cast<char*>(data.data()), size);
+    if (size > 0) {
+        file.read(reinterpret_cast<char*>(data.data()), size);
+        data.resize(static_cast<size_t>(file.gcount()));
+    }
 
     std::string mime = detectMimeType(resolvedPath);
     std::vector<std::string> headerLines = {

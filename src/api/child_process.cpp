@@ -393,6 +393,21 @@ static ExecResult runCommand(const std::string& command, const std::string& cwd,
         return result;
     }
 
+    // Prepare envp and cargv BEFORE fork() so the child performs no heap allocation.
+    std::vector<std::string> envStrs;
+    std::vector<char*> envp;
+    if (env) {
+        envStrs = buildEnvStrings(*env);
+        for (auto& s : envStrs) envp.push_back(const_cast<char*>(s.c_str()));
+        envp.push_back(nullptr);
+    }
+    std::vector<char*> cargv;
+    if (argv && !argv->empty()) {
+        cargv.reserve(argv->size() + 1);
+        for (const auto& a : *argv) cargv.push_back(const_cast<char*>(a.c_str()));
+        cargv.push_back(nullptr);
+    }
+
     const pid_t parent = getpid();
     pid_t pid = fork();
     if (pid < 0) {
@@ -423,20 +438,11 @@ static ExecResult runCommand(const std::string& command, const std::string& cwd,
         // env REPLACES the child environment, so install it before exec.
         // Assigning `environ` rather than using execve/execvpe keeps one exec
         // path for both the shell and the argv case (execvpe is glibc-only).
-        std::vector<std::string> envStrs;
-        std::vector<char*> envp;
         if (env) {
-            envStrs = buildEnvStrings(*env);
-            for (auto& s : envStrs) envp.push_back(const_cast<char*>(s.c_str()));
-            envp.push_back(nullptr);
             environ = envp.data();
         }
 
-        if (argv && !argv->empty()) {
-            std::vector<char*> cargv;
-            cargv.reserve(argv->size() + 1);
-            for (const auto& a : *argv) cargv.push_back(const_cast<char*>(a.c_str()));
-            cargv.push_back(nullptr);
+        if (!cargv.empty()) {
             execvp(cargv[0], cargv.data());   // PATH search, no shell
             _exit(127);
         }

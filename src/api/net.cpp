@@ -16,6 +16,9 @@
 // with "0.0.0.0" / "::" / a concrete interface address.
 
 #include "api/net_internal.h"
+#ifndef _WIN32
+#include <poll.h>
+#endif
 
 namespace brokit::api {
 
@@ -381,14 +384,16 @@ static bronze::Value js_net_write(bronze::Value, std::span<const bronze::Value> 
 {
     if (args.size() < 2) return ev::fromBool(false);
     ArgReader reader(args);
-    NetHandle* h = findHandle(reader.getInt(0, 0));
-    if (!h || h->kind != NetHandle::Kind::TcpConn || h->closed ||
-        h->endRequested || h->wroteShutdown)
-        return ev::fromBool(false);
+    int id = reader.getInt(0, 0);
 
     std::vector<uint8_t> bytes;
     if (!valueToBytes(reader.get(1), bytes))
         return ev::throwTypeError("write: data must be a string, ArrayBuffer or TypedArray");
+
+    NetHandle* h = findHandle(id);
+    if (!h || h->kind != NetHandle::Kind::TcpConn || h->closed ||
+        h->endRequested || h->wroteShutdown)
+        return ev::fromBool(false);
 
     h->outBuf.insert(h->outBuf.end(), bytes.begin(), bytes.end());
     if (!h->connecting) flushOutBuf(h);
@@ -459,12 +464,16 @@ static bronze::Value js_net_udp_bind(bronze::Value, std::span<const bronze::Valu
 {
     if (args.size() < 2) return ev::throwTypeError("udp_bind: id and port required");
     ArgReader reader(args);
-    NetHandle* h = findHandle(reader.getInt(0, 0));
+    int id = reader.getInt(0, 0);
+    int port = reader.getInt(1, 0);
+    bool hasHost = args.size() >= 3 && !ev::isUndefined(args[2]) && !ev::isNull(args[2]);
+    std::string hostArg = hasHost ? reader.getString(2, "") : std::string();
+
+    NetHandle* h = findHandle(id);
     if (!h || h->kind != NetHandle::Kind::Udp || h->closed) return ev::fromBool(false);
 
-    int port = reader.getInt(1, 0);
     std::string defaultHost = h->ipv6 ? "::1" : "127.0.0.1";
-    std::string host = reader.getString(2, defaultHost);
+    std::string host = hasHost ? hostArg : defaultHost;
     const std::string url = socketUrl("udp-bind", host, port);
     if (auto r = checkNetAccess(url); !r.empty())
         return throwAccessError(r, kNetDeniedCode);
@@ -492,8 +501,7 @@ static bronze::Value js_net_udp_send(bronze::Value, std::span<const bronze::Valu
 {
     if (args.size() < 4) return ev::fromBool(false);
     ArgReader reader(args);
-    NetHandle* h = findHandle(reader.getInt(0, 0));
-    if (!h || h->kind != NetHandle::Kind::Udp || h->closed) return ev::fromBool(false);
+    int id = reader.getInt(0, 0);
 
     std::vector<uint8_t> bytes;
     if (!valueToBytes(reader.get(1), bytes))
@@ -504,6 +512,9 @@ static bronze::Value js_net_udp_send(bronze::Value, std::span<const bronze::Valu
     // Asked per datagram: a UDP socket has no connection to ask about once.
     if (auto r = checkNetAccess(socketUrl("udp", host, port)); !r.empty())
         return throwAccessError(r, kNetDeniedCode);
+
+    NetHandle* h = findHandle(id);
+    if (!h || h->kind != NetHandle::Kind::Udp || h->closed) return ev::fromBool(false);
 
     std::string err;
     addrinfo* res = resolve(host, port, h->ipv6 ? AF_INET6 : AF_INET,
@@ -674,20 +685,36 @@ static bronze::Value js_net_tick(bronze::Value, std::span<const bronze::Value>)
         }
         case NetHandle::Kind::TcpConn: {
             if (h->connecting) {
+                bool ready = false;
+                bool errFlag = false;
+#ifdef _WIN32
                 fd_set wfds, efds;
                 FD_ZERO(&wfds);
                 FD_ZERO(&efds);
                 FD_SET(h->fd, &wfds);
                 FD_SET(h->fd, &efds);
                 timeval tv = {0, 0};
-                int nfds = static_cast<int>(h->fd) + 1;
-                int sel = ::select(nfds, nullptr, &wfds, &efds, &tv);
+                int sel = ::select(0, nullptr, &wfds, &efds, &tv);
                 if (sel > 0) {
+                    ready = true;
+                    errFlag = FD_ISSET(h->fd, &efds) != 0;
+                }
+#else
+                pollfd pfd{};
+                pfd.fd = h->fd;
+                pfd.events = POLLOUT;
+                int pr = ::poll(&pfd, 1, 0);
+                if (pr > 0) {
+                    ready = true;
+                    errFlag = (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0;
+                }
+#endif
+                if (ready) {
                     int soerr = 0;
                     socklen_t elen = sizeof(soerr);
                     getsockopt(h->fd, SOL_SOCKET, SO_ERROR,
                                reinterpret_cast<char*>(&soerr), &elen);
-                    if (soerr == 0 && !FD_ISSET(h->fd, &efds)) {
+                    if (soerr == 0 && !errFlag) {
                         h->connecting = false;
                         cacheLocalInfo(h);
                         cacheRemoteInfo(h);

@@ -597,6 +597,9 @@ static bronze::Value js_futimesSync(bronze::Value, std::span<const bronze::Value
     if (!flushFdForSync(fd, path, writable)) {
         return throwErrno("futime", nullptr, "EBADF", "EBADF: bad file descriptor, futime");
     }
+    if (!writable) {
+        return throwErrno("futime", nullptr, "EACCES", "EACCES: file descriptor is not writable, futime");
+    }
     std::error_code ec = utimesPath(path, atimeSec, mtimeSec, /*follow=*/true);
     if (ec) return throwFsError("futime", nullptr, ec);
     return ev::undefined();
