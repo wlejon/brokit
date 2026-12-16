@@ -181,6 +181,7 @@ void installNetJS();
 void installWebSocketServerJS();
 /// Native HTTP/1.1 parser bindings over llhttp (__brokit_http_parser_*).
 void installHttp();
+void cleanupHttp();
 /// Node-compat `http` module over installHttp + the `net` module.
 void installHttpJS();
 /// Native SQLite bindings over the bundled sqlite3 (__brokit_sqlite_*).

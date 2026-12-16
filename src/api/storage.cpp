@@ -47,6 +47,7 @@ static void loadStorage(StorageState* state)
                     case '"': result += '"'; break;
                     case '\\': result += '\\'; break;
                     case 'n': result += '\n'; break;
+                    case 'r': result += '\r'; break;
                     case 't': result += '\t'; break;
                     default: result += content[p]; break;
                 }
@@ -91,6 +92,7 @@ static void saveStorage(StorageState* state)
                 case '"': result += "\\\""; break;
                 case '\\': result += "\\\\"; break;
                 case '\n': result += "\\n"; break;
+                case '\r': result += "\\r"; break;
                 case '\t': result += "\\t"; break;
                 default: result += c; break;
             }
@@ -120,10 +122,8 @@ bronze::Value makeStorageValue(StorageState* st)
     });
 
     b.def("setItem", 2, [st](bronze::Value, std::span<const bronze::Value> a) {
-        bronze::Value keyV = argAt(a, 0);
-        bronze::Value valV = argAt(a, 1);
-        std::string key = ev::toUtf8(keyV);
-        std::string val = ev::toUtf8(valV);
+        std::string key = ev::toUtf8(argAt(a, 0));
+        std::string val = ev::toUtf8(argAt(a, 1));
         st->items[key] = val;
         saveStorage(st);
         return ev::undefined();

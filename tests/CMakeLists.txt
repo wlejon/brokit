@@ -47,7 +47,7 @@ foreach(js ${BROKIT_JS_TESTS})
     # running at once under `ctest -j`.
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/${name}" "${CMAKE_CURRENT_BINARY_DIR}/run/${name}_gcstress")
     set(_brokit_unopt "0")
-    if(CMAKE_BUILD_TYPE STREQUAL "Debug" OR CMAKE_CXX_FLAGS MATCHES "coverage")
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug" OR CMAKE_CXX_FLAGS MATCHES "coverage|sanitize")
         set(_brokit_unopt "1")
     endif()
     add_test(NAME ${name} COMMAND brokit_test "${js}")

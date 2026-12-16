@@ -335,6 +335,7 @@ void resetPageState()
     uninstallFSWatch();
     resetFSAsync();
     resetChildProcesses();
+    cleanupHttp();
     cleanupSqlite();           // databases opened by the page, closed so their locks go
 
     // Then the JS facades, which outlive the page with the realm: each lets

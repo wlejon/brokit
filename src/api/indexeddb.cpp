@@ -26,6 +26,13 @@ namespace brokit::api {
 
 struct IdbState {
     std::unordered_map<std::string, sqlite3*> dbs;
+
+    ~IdbState() {
+        for (auto& [_, db] : dbs) {
+            if (db) sqlite3_close(db);
+        }
+        dbs.clear();
+    }
 };
 
 static thread_local IdbState g_idbState;
@@ -64,9 +71,14 @@ static std::string dbPath(const std::string& name) {
 
 // An object-store name is any string; it becomes an SQL identifier, quoted
 // with embedded quotes doubled so no name can end the identifier early.
+static bool isValidStoreName(const std::string& name) {
+    return !name.empty() && name.find('\0') == std::string::npos;
+}
+
 static std::string quoteIdent(const std::string& name) {
     std::string out = "\"";
     for (char c : name) {
+        if (c == '\0') continue;
         if (c == '"') out += '"';
         out += c;
     }
@@ -171,6 +183,9 @@ static bronze::Value js_idb_create_store(bronze::Value, std::span<const bronze::
     ArgReader reader(args);
     std::string dbName = reader.getString(0, "");
     std::string storeName = reader.getString(1, "");
+    if (!isValidStoreName(storeName)) {
+        return ev::throwTypeError("indexeddb: invalid store name");
+    }
 
     std::string refusal, path;
     sqlite3* db = openDb(dbName, &refusal, &path);
@@ -222,6 +237,9 @@ static bronze::Value js_idb_delete_store(bronze::Value, std::span<const bronze::
     ArgReader reader(args);
     std::string dbName = reader.getString(0, "");
     std::string storeName = reader.getString(1, "");
+    if (!isValidStoreName(storeName)) {
+        return ev::throwTypeError("indexeddb: invalid store name");
+    }
 
     std::string refusal, path;
     sqlite3* db = openDb(dbName, &refusal, &path);
@@ -241,6 +259,9 @@ static bronze::Value js_idb_put(bronze::Value, std::span<const bronze::Value> ar
     ArgReader reader(args);
     std::string dbName = reader.getString(0, "");
     std::string storeName = reader.getString(1, "");
+    if (!isValidStoreName(storeName)) {
+        return ev::throwTypeError("indexeddb: invalid store name");
+    }
     std::string key = reader.getString(2, "");
     std::string value = reader.getString(3, "");
 
@@ -260,8 +281,8 @@ static bronze::Value js_idb_put(bronze::Value, std::span<const bronze::Value> ar
         return ev::throwError(std::string("idb_put: ") + sqlite3_errmsg(db));
     }
 
-    sqlite3_bind_text(stmt, 1, key.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 2, value.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 1, key.data(), static_cast<int>(key.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, value.data(), static_cast<int>(value.size()), SQLITE_TRANSIENT);
 
     rc = sqlite3_step(stmt);
     sqlite3_finalize(stmt);
@@ -281,6 +302,9 @@ static bronze::Value js_idb_get(bronze::Value, std::span<const bronze::Value> ar
     ArgReader reader(args);
     std::string dbName = reader.getString(0, "");
     std::string storeName = reader.getString(1, "");
+    if (!isValidStoreName(storeName)) {
+        return ev::throwTypeError("indexeddb: invalid store name");
+    }
     std::string key = reader.getString(2, "");
 
     std::string refusal, path;
@@ -296,12 +320,13 @@ static bronze::Value js_idb_get(bronze::Value, std::span<const bronze::Value> ar
         return ev::undefined();
     }
 
-    sqlite3_bind_text(stmt, 1, key.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 1, key.data(), static_cast<int>(key.size()), SQLITE_TRANSIENT);
 
     bronze::Value result = ev::undefined();
     if (sqlite3_step(stmt) == SQLITE_ROW) {
         const char* val = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
-        if (val) result = ev::fromUtf8(val);
+        int n = sqlite3_column_bytes(stmt, 0);
+        if (val && n >= 0) result = ev::fromUtf8(std::string_view(val, static_cast<size_t>(n)));
     }
     sqlite3_finalize(stmt);
     return result;
@@ -315,6 +340,9 @@ static bronze::Value js_idb_delete(bronze::Value, std::span<const bronze::Value>
     ArgReader reader(args);
     std::string dbName = reader.getString(0, "");
     std::string storeName = reader.getString(1, "");
+    if (!isValidStoreName(storeName)) {
+        return ev::throwTypeError("indexeddb: invalid store name");
+    }
     std::string key = reader.getString(2, "");
 
     std::string refusal, path;
@@ -343,6 +371,9 @@ static bronze::Value js_idb_clear(bronze::Value, std::span<const bronze::Value> 
     ArgReader reader(args);
     std::string dbName = reader.getString(0, "");
     std::string storeName = reader.getString(1, "");
+    if (!isValidStoreName(storeName)) {
+        return ev::throwTypeError("indexeddb: invalid store name");
+    }
 
     std::string refusal, path;
     sqlite3* db = openDb(dbName, &refusal, &path);
@@ -361,6 +392,9 @@ static bronze::Value js_idb_get_all(bronze::Value, std::span<const bronze::Value
     ArgReader reader(args);
     std::string dbName = reader.getString(0, "");
     std::string storeName = reader.getString(1, "");
+    if (!isValidStoreName(storeName)) {
+        return ev::throwTypeError("indexeddb: invalid store name");
+    }
     int limit = reader.getInt(2, -1);
 
     std::string refusal, path;
@@ -397,6 +431,9 @@ static bronze::Value js_idb_count(bronze::Value, std::span<const bronze::Value> 
     ArgReader reader(args);
     std::string dbName = reader.getString(0, "");
     std::string storeName = reader.getString(1, "");
+    if (!isValidStoreName(storeName)) {
+        return ev::throwTypeError("indexeddb: invalid store name");
+    }
 
     std::string refusal, path;
     sqlite3* db = openDb(dbName, &refusal, &path);

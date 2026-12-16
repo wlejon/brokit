@@ -160,14 +160,15 @@ Value readCurrentRow(sqlite3_stmt* stmt) {
         case SQLITE_TEXT: {
             const char* txt = reinterpret_cast<const char*>(sqlite3_column_text(stmt, i));
             int n = sqlite3_column_bytes(stmt, i);
-            row.set(name, std::string(txt ? txt : "", txt ? n : 0));
+            row.set(name, std::string(txt && n > 0 ? txt : "", txt && n > 0 ? static_cast<size_t>(n) : 0));
             break;
         }
         case SQLITE_BLOB: {
             const auto* ptr = static_cast<const uint8_t*>(sqlite3_column_blob(stmt, i));
             int n = sqlite3_column_bytes(stmt, i);
-            ev::Persistent ab{ev::createArrayBuffer(std::span<const uint8_t>(ptr, ptr ? n : 0))};
-            Value u8 = ev::createTypedArrayView(elements::Uint8, ab.get(), 0, static_cast<uint32_t>(ptr ? n : 0));
+            size_t len = (ptr && n > 0) ? static_cast<size_t>(n) : 0;
+            ev::Persistent ab{ev::createArrayBuffer(std::span<const uint8_t>(len > 0 ? ptr : nullptr, len))};
+            Value u8 = ev::createTypedArrayView(elements::Uint8, ab.get(), 0, static_cast<uint32_t>(len));
             row.set(name, u8);
             break;
         }

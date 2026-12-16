@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -64,7 +65,7 @@ struct ParserHandle {
     std::vector<HttpEvent> events;
 };
 
-static thread_local std::unordered_map<int, ParserHandle*> g_parsers;
+static thread_local std::unordered_map<int, std::unique_ptr<ParserHandle>> g_parsers;
 static thread_local int g_nextParserId = 1;
 
 void flushHeaderPair(ParserHandle* h) {
@@ -242,11 +243,11 @@ bronze::Value serializeEvents(std::vector<HttpEvent>& events) {
 static bronze::Value js_http_parser_create(bronze::Value, std::span<const bronze::Value> args) {
     bool isResponse = boolAt(args, 0);
     bool skipBody = boolAt(args, 1);
-    auto* h = new ParserHandle();
-    initParserHandle(h, isResponse);
+    auto h = std::make_unique<ParserHandle>();
+    initParserHandle(h.get(), isResponse);
     h->skipBody = skipBody;
     int id = g_nextParserId++;
-    g_parsers[id] = h;
+    g_parsers[id] = std::move(h);
     return ev::fromDouble(static_cast<double>(id));
 }
 
@@ -254,7 +255,7 @@ static bronze::Value js_http_parser_execute(bronze::Value, std::span<const bronz
     int id = i32At(args, 0);
     auto it = g_parsers.find(id);
     if (it == g_parsers.end()) return ev::makeArray(0);
-    ParserHandle* h = it->second;
+    ParserHandle* h = it->second.get();
 
     if (args.size() < 2) return ev::makeArray(0);
 
@@ -278,7 +279,9 @@ static bronze::Value js_http_parser_execute(bronze::Value, std::span<const bronz
 
     if (err == HPE_PAUSED_UPGRADE) {
         const char* pos = llhttp_get_error_pos(&h->parser);
-        size_t consumed = (pos && pos >= data) ? static_cast<size_t>(pos - data) : copy.size();
+        size_t consumed = (pos && pos >= data && pos <= data + copy.size())
+                              ? static_cast<size_t>(pos - data)
+                              : copy.size();
         HttpEvent up;
         up.type = HttpEvent::Type::Upgrade;
         if (consumed < copy.size()) {
@@ -303,7 +306,7 @@ static bronze::Value js_http_parser_finish(bronze::Value, std::span<const bronze
     int id = i32At(args, 0);
     auto it = g_parsers.find(id);
     if (it == g_parsers.end()) return ev::makeArray(0);
-    ParserHandle* h = it->second;
+    ParserHandle* h = it->second.get();
 
     llhttp_errno_t err = llhttp_finish(&h->parser);
     if (err != HPE_OK && err != HPE_PAUSED_UPGRADE) {
@@ -322,7 +325,7 @@ static bronze::Value js_http_parser_reset(bronze::Value, std::span<const bronze:
     int id = i32At(args, 0);
     auto it = g_parsers.find(id);
     if (it == g_parsers.end()) return ev::undefined();
-    ParserHandle* h = it->second;
+    ParserHandle* h = it->second.get();
     initParserHandle(h, h->isResponse);
     h->events.clear();
     return ev::undefined();
@@ -330,18 +333,21 @@ static bronze::Value js_http_parser_reset(bronze::Value, std::span<const bronze:
 
 static bronze::Value js_http_parser_destroy(bronze::Value, std::span<const bronze::Value> args) {
     int id = i32At(args, 0);
-    auto it = g_parsers.find(id);
-    if (it != g_parsers.end()) {
-        delete it->second;
-        g_parsers.erase(it);
-    }
+    g_parsers.erase(id);
     return ev::undefined();
 }
 
 static bronze::Value js_http_status_text(bronze::Value, std::span<const bronze::Value> args) {
     int code = i32At(args, 0);
-    const char* name = llhttp_status_name(static_cast<llhttp_status_t>(code));
-    return ev::fromUtf8(name ? name : "OK");
+    const char* name = "OK";
+    switch (code) {
+#define HTTP_STATUS_GEN(NUM, NAME, STRING) case NUM: name = #STRING; break;
+        HTTP_STATUS_MAP(HTTP_STATUS_GEN)
+#undef HTTP_STATUS_GEN
+        default:
+            break;
+    }
+    return ev::fromUtf8(name);
 }
 
 } // namespace
@@ -353,6 +359,10 @@ void installHttp() {
     ev::registerFunction("__brokit_http_parser_reset", js_http_parser_reset, 1);
     ev::registerFunction("__brokit_http_parser_destroy", js_http_parser_destroy, 1);
     ev::registerFunction("__brokit_http_status_text", js_http_status_text, 1);
+}
+
+void cleanupHttp() {
+    g_parsers.clear();
 }
 
 } // namespace brokit::api

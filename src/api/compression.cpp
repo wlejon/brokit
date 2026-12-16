@@ -206,7 +206,7 @@ static bronze::Value codecPush(bronze::Value thisVal, std::span<const bronze::Va
             st->wroteGzipHeader = true;
         }
 
-        if (inLen > 0) {
+        if (inLen > 0 && inPtr != nullptr) {
             st->crcIn = mz_crc32(st->crcIn, inPtr, inLen);
             st->totalIn += inLen;
             st->strm.next_in = inPtr;
@@ -217,7 +217,11 @@ static bronze::Value codecPush(bronze::Value thisVal, std::span<const bronze::Va
     } else {
         if (st->finished) {
             if (st->format == Format::Gzip) {
-                st->trailer.insert(st->trailer.end(), inPtr, inPtr + inLen);
+                if (inLen > 0 && inPtr != nullptr) {
+                    if (st->trailer.size() + inLen > 64u)
+                        return ev::throwTypeError("unexpected trailing bytes after gzip stream");
+                    st->trailer.insert(st->trailer.end(), inPtr, inPtr + inLen);
+                }
                 return makeU8(out);
             }
             if (inLen > 0)
@@ -226,11 +230,18 @@ static bronze::Value codecPush(bronze::Value thisVal, std::span<const bronze::Va
         }
 
         if (st->format == Format::Gzip && !st->headerDone) {
-            st->hdr.insert(st->hdr.end(), inPtr, inPtr + inLen);
+            constexpr size_t kMaxGzipHeaderBytes = 1024u * 1024u;
+            if (inLen > 0 && inPtr != nullptr) {
+                if (inLen > kMaxGzipHeaderBytes || st->hdr.size() > kMaxGzipHeaderBytes - inLen)
+                    return ev::throwTypeError("gzip header too large");
+                st->hdr.insert(st->hdr.end(), inPtr, inPtr + inLen);
+            }
             size_t hdrSize = parseGzipHeader(st->hdr.data(), st->hdr.size());
             if (hdrSize == 0) {
                 if (st->hdr.size() >= 2 && (st->hdr[0] != 0x1f || st->hdr[1] != 0x8b))
                     return ev::throwTypeError("not a gzip stream (bad magic)");
+                if (st->hdr.size() >= 3 && st->hdr[2] != 8)
+                    return ev::throwTypeError("unsupported gzip compression method");
                 return makeU8(out);
             }
             st->headerDone = true;
@@ -259,7 +270,7 @@ static bronze::Value codecPush(bronze::Value thisVal, std::span<const bronze::Va
         if (!st->strmLive && !initInflate(st))
             return ev::throwTypeError("failed to initialize decompressor");
 
-        if (inLen > 0) {
+        if (inLen > 0 && inPtr != nullptr) {
             st->strm.next_in = inPtr;
             st->strm.avail_in = static_cast<unsigned int>(inLen);
             bool end = false;
