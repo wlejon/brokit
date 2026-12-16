@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 
 #ifndef _WIN32
 extern "C" char** environ;
@@ -177,11 +178,26 @@ bronze::Value js_spawnAsync(bronze::Value, std::span<const bronze::Value> a)
         line = commandLineFor(file, args);
     }
     if (auto r = checkSpawnAccess(line); !r.empty()) return throwAccessError(r, kSpawnDeniedCode);
+    auto resolveAgainstCwd = [&](const std::string& p) -> std::string {
+        namespace fs = std::filesystem;
+        fs::path fp(std::u8string(p.begin(), p.end()));
+        if (!opts.cwd.empty() && !fp.is_absolute()) {
+            fs::path cp(std::u8string(opts.cwd.begin(), opts.cwd.end()));
+            fp = cp / fp;
+        }
+        std::error_code ec;
+        fs::path abs = fs::absolute(fp, ec);
+        if (!ec) fp = abs;
+        std::u8string u = fp.lexically_normal().u8string();
+        return std::string(u.begin(), u.end());
+    };
     if (!opts.stdoutFile.empty()) {
+        opts.stdoutFile = resolveAgainstCwd(opts.stdoutFile);
         if (auto r = fsRefusal(opts.stdoutFile, FsAccess::Write); !r.empty())
             return throwFsDenied(r, opts.stdoutFile);
     }
     if (!opts.stderrFile.empty()) {
+        opts.stderrFile = resolveAgainstCwd(opts.stderrFile);
         if (auto r = fsRefusal(opts.stderrFile, FsAccess::Write); !r.empty())
             return throwFsDenied(r, opts.stderrFile);
     }

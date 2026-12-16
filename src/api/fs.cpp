@@ -317,8 +317,8 @@ static bronze::Value readFileSliceCommon(const std::string& rawPath, const std::
             return ev::fromUtf8(data);
         }
 
-        bronze::Value arr = ev::createTypedArray(elements::Uint8, static_cast<uint32_t>(toRead));
-        auto info = ev::typedArrayInfo(arr);
+        ev::Persistent arrRoot{ev::createTypedArray(elements::Uint8, static_cast<uint32_t>(toRead))};
+        auto info = ev::typedArrayInfo(arrRoot.get());
         if (!info) {
             return ev::throwRangeError(std::string(fnName) + ": failed to allocate Uint8Array");
         }
@@ -334,9 +334,16 @@ static bronze::Value readFileSliceCommon(const std::string& rawPath, const std::
             totalRead += static_cast<size_t>(got);
         }
         if (totalRead < target) {
-            return makeU8(std::span<const uint8_t>(dst, totalRead));
+            ev::Persistent outRoot{ev::createTypedArray(elements::Uint8, static_cast<uint32_t>(totalRead))};
+            auto outInfo = ev::typedArrayInfo(outRoot.get());
+            auto srcInfo = ev::typedArrayInfo(arrRoot.get());
+            if (!outInfo || !srcInfo) {
+                return ev::throwRangeError(std::string(fnName) + ": failed to allocate Uint8Array");
+            }
+            if (totalRead > 0) std::memcpy(outInfo.data, srcInfo.data, totalRead);
+            return outRoot.get();
         }
-        return arr;
+        return arrRoot.get();
     }
 
     // endPos <= 0: empty regular file or non-seekable /proc virtual file

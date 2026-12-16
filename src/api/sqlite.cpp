@@ -40,7 +40,13 @@ int sqliteAuthorizer(void*, int action, const char* arg1, const char*, const cha
     }
     const std::string name(arg1);
     if (exemptDbPath(name)) return SQLITE_OK;
-    std::string refusal = fsRefusal(resolveAssetPath(name), FsAccess::Write);
+    if (name.rfind("file:", 0) == 0) {
+        t_attachRefusal = "ATTACH of a URI database path is not allowed under an access policy";
+        return SQLITE_DENY;
+    }
+    // SQLite resolves ATTACH paths directly against the process CWD, not the
+    // app asset resolver, so gate the raw CWD-relative path SQLite will open.
+    std::string refusal = fsRefusal(name, FsAccess::Write);
     if (refusal.empty()) return SQLITE_OK;
     t_attachRefusal = std::move(refusal);
     return SQLITE_DENY;
@@ -212,10 +218,10 @@ static bronze::Value js_sqlite_close(bronze::Value, std::span<const bronze::Valu
 
 static bronze::Value js_sqlite_exec(bronze::Value, std::span<const bronze::Value> args) {
     int id = i32At(args, 0);
+    std::string sql = strAt(args, 1);
     sqlite3* db = getDb(id);
     if (!db) return ev::throwError("Database is not open");
 
-    std::string sql = strAt(args, 1);
     char* errMsg = nullptr;
     t_attachRefusal.clear();
     int rc = sqlite3_exec(db, sql.c_str(), nullptr, nullptr, &errMsg);
@@ -229,12 +235,12 @@ static bronze::Value js_sqlite_exec(bronze::Value, std::span<const bronze::Value
 
 static bronze::Value js_sqlite_query(bronze::Value, std::span<const bronze::Value> args) {
     int id = i32At(args, 0);
-    sqlite3* db = getDb(id);
-    if (!db) return ev::throwError("Database is not open");
-
     std::string mode = strAt(args, 1); // "run" | "get" | "all"
     std::string sql = strAt(args, 2);
     ev::Persistent params{argAt(args, 3)};
+
+    sqlite3* db = getDb(id);
+    if (!db) return ev::throwError("Database is not open");
 
     sqlite3_stmt* stmt = nullptr;
     t_attachRefusal.clear();
@@ -248,6 +254,10 @@ static bronze::Value js_sqlite_query(bronze::Value, std::span<const bronze::Valu
     if (!bindParams(stmt, params.get(), bindErr)) {
         sqlite3_finalize(stmt);
         return ev::throwError("SQLite bind error: " + bindErr);
+    }
+    if (getDb(id) != db) {
+        sqlite3_finalize(stmt);
+        return ev::throwError("Database is not open");
     }
 
     if (mode == "run") {

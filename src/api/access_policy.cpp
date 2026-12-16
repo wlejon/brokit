@@ -48,12 +48,41 @@ std::string absoluteFsPath(const std::string& path)
 {
     std::error_code ec;
     fs::path p = u8p(path);
-    fs::path canon = fs::weakly_canonical(p, ec);
-    if (!ec) return u8s(canon);
-    ec.clear();
-    fs::path abs = fs::absolute(p, ec);
-    if (ec) abs = p;
-    return u8s(abs.lexically_normal());
+    fs::path cur = fs::absolute(p, ec);
+    if (ec) cur = p;
+    // Walk components resolving every symlink (including dangling ones) so a
+    // non-existent target behind a symlink resolves to the real destination.
+    for (int hop = 0; hop < 40; ++hop) {
+        fs::path resolved;
+        bool restarted = false;
+        for (auto it = cur.begin(); it != cur.end(); ++it) {
+            const fs::path& comp = *it;
+            if (comp == "." || comp.empty()) continue;
+            if (comp == "..") {
+                if (resolved.has_relative_path()) resolved = resolved.parent_path();
+                continue;
+            }
+            resolved /= comp;
+            if (!resolved.has_relative_path()) continue;
+            ec.clear();
+            const fs::file_status st = fs::symlink_status(resolved, ec);
+            if (!ec && fs::is_symlink(st)) {
+                const fs::path target = fs::read_symlink(resolved, ec);
+                if (!ec) {
+                    fs::path next = target.is_absolute() ? target : (resolved.parent_path() / target);
+                    ++it;
+                    for (; it != cur.end(); ++it) next /= *it;
+                    cur = std::move(next);
+                    restarted = true;
+                    break;
+                }
+            }
+        }
+        if (!restarted) {
+            return u8s((resolved.empty() ? cur : resolved).lexically_normal());
+        }
+    }
+    return u8s(cur.lexically_normal());
 }
 
 std::string fsRefusal(const std::string& resolved, FsAccess access)

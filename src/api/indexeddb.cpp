@@ -74,11 +74,18 @@ static std::string quoteIdent(const std::string& name) {
     return out;
 }
 
-static sqlite3* openDb(const std::string& name) {
+static sqlite3* openDb(const std::string& name, std::string* refusalOut = nullptr,
+                       std::string* pathOut = nullptr) {
+    std::string path = dbPath(name);
+    if (pathOut) *pathOut = path;
+    if (auto r = fsRefusal(path, FsAccess::Write); !r.empty()) {
+        if (refusalOut) *refusalOut = std::move(r);
+        return nullptr;
+    }
+
     auto it = g_idbState.dbs.find(name);
     if (it != g_idbState.dbs.end()) return it->second;
 
-    std::string path = dbPath(name);
     sqlite3* db = nullptr;
     int rc = sqlite3_open(path.c_str(), &db);
     if (rc != SQLITE_OK) {
@@ -165,7 +172,9 @@ static bronze::Value js_idb_create_store(bronze::Value, std::span<const bronze::
     std::string dbName = reader.getString(0, "");
     std::string storeName = reader.getString(1, "");
 
-    sqlite3* db = openDb(dbName);
+    std::string refusal, path;
+    sqlite3* db = openDb(dbName, &refusal, &path);
+    if (!refusal.empty()) return throwFsDenied(refusal, path);
     if (!db) {
         return ev::throwError("create_store: database not open");
     }
@@ -214,7 +223,9 @@ static bronze::Value js_idb_delete_store(bronze::Value, std::span<const bronze::
     std::string dbName = reader.getString(0, "");
     std::string storeName = reader.getString(1, "");
 
-    sqlite3* db = openDb(dbName);
+    std::string refusal, path;
+    sqlite3* db = openDb(dbName, &refusal, &path);
+    if (!refusal.empty()) return throwFsDenied(refusal, path);
     if (!db) return ev::fromBool(false);
 
     std::string sql = "DROP TABLE IF EXISTS " + quoteIdent(storeName);
@@ -233,7 +244,9 @@ static bronze::Value js_idb_put(bronze::Value, std::span<const bronze::Value> ar
     std::string key = reader.getString(2, "");
     std::string value = reader.getString(3, "");
 
-    sqlite3* db = openDb(dbName);
+    std::string refusal, path;
+    sqlite3* db = openDb(dbName, &refusal, &path);
+    if (!refusal.empty()) return throwFsDenied(refusal, path);
     if (!db) {
         return ev::throwError("idb_put: database not open");
     }
@@ -270,7 +283,9 @@ static bronze::Value js_idb_get(bronze::Value, std::span<const bronze::Value> ar
     std::string storeName = reader.getString(1, "");
     std::string key = reader.getString(2, "");
 
-    sqlite3* db = openDb(dbName);
+    std::string refusal, path;
+    sqlite3* db = openDb(dbName, &refusal, &path);
+    if (!refusal.empty()) return throwFsDenied(refusal, path);
     if (!db) return ev::undefined();
 
     std::string sql = "SELECT value FROM " + quoteIdent(storeName) + " WHERE key=?";
@@ -302,7 +317,9 @@ static bronze::Value js_idb_delete(bronze::Value, std::span<const bronze::Value>
     std::string storeName = reader.getString(1, "");
     std::string key = reader.getString(2, "");
 
-    sqlite3* db = openDb(dbName);
+    std::string refusal, path;
+    sqlite3* db = openDb(dbName, &refusal, &path);
+    if (!refusal.empty()) return throwFsDenied(refusal, path);
     if (!db) return ev::fromBool(false);
 
     std::string sql = "DELETE FROM " + quoteIdent(storeName) + " WHERE key=?";
@@ -327,7 +344,9 @@ static bronze::Value js_idb_clear(bronze::Value, std::span<const bronze::Value> 
     std::string dbName = reader.getString(0, "");
     std::string storeName = reader.getString(1, "");
 
-    sqlite3* db = openDb(dbName);
+    std::string refusal, path;
+    sqlite3* db = openDb(dbName, &refusal, &path);
+    if (!refusal.empty()) return throwFsDenied(refusal, path);
     if (!db) return ev::fromBool(false);
 
     std::string sql = "DELETE FROM " + quoteIdent(storeName);
@@ -344,7 +363,9 @@ static bronze::Value js_idb_get_all(bronze::Value, std::span<const bronze::Value
     std::string storeName = reader.getString(1, "");
     int limit = reader.getInt(2, -1);
 
-    sqlite3* db = openDb(dbName);
+    std::string refusal, path;
+    sqlite3* db = openDb(dbName, &refusal, &path);
+    if (!refusal.empty()) return throwFsDenied(refusal, path);
     if (!db) return hostArrayOf(std::span<const bronze::Value>{});
 
     std::string sql = "SELECT key, value FROM " + quoteIdent(storeName) + " ORDER BY key";
@@ -377,7 +398,9 @@ static bronze::Value js_idb_count(bronze::Value, std::span<const bronze::Value> 
     std::string dbName = reader.getString(0, "");
     std::string storeName = reader.getString(1, "");
 
-    sqlite3* db = openDb(dbName);
+    std::string refusal, path;
+    sqlite3* db = openDb(dbName, &refusal, &path);
+    if (!refusal.empty()) return throwFsDenied(refusal, path);
     if (!db) return ev::fromDouble(0);
 
     std::string sql = "SELECT COUNT(*) FROM " + quoteIdent(storeName);
@@ -403,7 +426,9 @@ static bronze::Value js_idb_store_names(bronze::Value, std::span<const bronze::V
     ArgReader reader(args);
     std::string dbName = reader.getString(0, "");
 
-    sqlite3* db = openDb(dbName);
+    std::string refusal, path;
+    sqlite3* db = openDb(dbName, &refusal, &path);
+    if (!refusal.empty()) return throwFsDenied(refusal, path);
     if (!db) return hostArrayOf(std::span<const bronze::Value>{});
 
     sqlite3_stmt* stmt;

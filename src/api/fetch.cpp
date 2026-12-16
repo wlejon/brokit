@@ -430,11 +430,11 @@ static bronze::Value js_fetch_tick(bronze::Value, std::span<const bronze::Value>
             if (effectiveUrl) req->url = effectiveUrl;
 
             req->headersResolved = true;
-            bronze::Value response = buildStreamingResponse(req);
-            if (req->promise.valid()) {
-                PersistentSlot p = std::move(req->promise);
-                req->promise.reset();
-                ev::resolvePromise(p.get(), response);
+            PersistentSlot p = std::move(req->promise);
+            req->promise.reset();
+            ev::Persistent response{buildStreamingResponse(req)};
+            if (p.valid()) {
+                ev::resolvePromise(p.get(), response.get());
             }
         }
     }
@@ -472,51 +472,53 @@ static bronze::Value js_fetch_tick(bronze::Value, std::span<const bronze::Value>
         curl_multi_remove_handle(s.multi, easy);
         req->bodyComplete = true;
 
-        bool wasStreaming = req->headersResolved;
-        if (!req->headersResolved) {
-            if (msg->data.result == CURLE_OK) {
-                curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &req->statusCode);
-                char* effectiveUrl = nullptr;
-                curl_easy_getinfo(easy, CURLINFO_EFFECTIVE_URL, &effectiveUrl);
-                if (effectiveUrl) req->url = effectiveUrl;
-
-                bronze::Value response = buildCompleteResponse(req);
-                if (req->promise.valid()) {
-                    ev::resolvePromise(req->promise.get(), response);
-                    req->promise.reset();
-                }
-            } else if (!req->refusal.empty()) {
-                // A redirect the access policy refused.
-                if (req->promise.valid()) {
-                    ev::Persistent err{newAccessError(req->refusal, kNetDeniedCode)};
-                    ev::rejectPromise(req->promise.get(), err.get());
-                    req->promise.reset();
-                }
-            } else {
-                // A network error rejects fetch() with a TypeError (Fetch
-                // spec; the blob: path above does the same).
-                const char* errMsg = curl_easy_strerror(msg->data.result);
-                if (req->promise.valid()) {
-                    bronze::Value err = newError("TypeError", errMsg ? errMsg : "fetch failed");
-                    ev::rejectPromise(req->promise.get(), err);
-                    req->promise.reset();
-                }
-            }
-            req->headersResolved = true;
+        const bool wasStreaming = req->headersResolved;
+        const CURLcode result = msg->data.result;
+        if (!wasStreaming && result == CURLE_OK) {
+            curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &req->statusCode);
+            char* effectiveUrl = nullptr;
+            curl_easy_getinfo(easy, CURLINFO_EFFECTIVE_URL, &effectiveUrl);
+            if (effectiveUrl) req->url = effectiveUrl;
         }
 
-        if (req->waitCallback.valid()) {
-            PersistentSlot cb = std::move(req->waitCallback);
-            req->waitCallback.reset();
-            ev::call(cb.get(), ev::undefined(), {});
-        }
-
+        // Clean up native resources and detach callbacks BEFORE invoking JS,
+        // because promise resolution or stream callbacks may re-enter or abort.
         curl_easy_cleanup(easy);
         req->easy = nullptr;
         releaseHeldAccess(req->held);
+        req->headersResolved = true;
+
+        PersistentSlot promise = std::move(req->promise);
+        req->promise.reset();
+        PersistentSlot waitCb = std::move(req->waitCallback);
+        req->waitCallback.reset();
+
+        const int streamId = req->streamId;
+        bool shouldResolve = false;
+        ev::Persistent settledVal;
+        if (!wasStreaming && promise.valid()) {
+            if (result == CURLE_OK) {
+                settledVal.set(buildCompleteResponse(req));
+                shouldResolve = true;
+            } else if (!req->refusal.empty()) {
+                settledVal.set(newAccessError(req->refusal, kNetDeniedCode));
+            } else {
+                const char* errMsg = curl_easy_strerror(result);
+                settledVal.set(newError("TypeError", errMsg ? errMsg : "fetch failed"));
+            }
+        }
 
         if (!wasStreaming) {
-            s.streams.erase(req->streamId);
+            s.streams.erase(streamId);
+        }
+
+        if (!wasStreaming && promise.valid()) {
+            if (shouldResolve) ev::resolvePromise(promise.get(), settledVal.get());
+            else ev::rejectPromise(promise.get(), settledVal.get());
+        }
+
+        if (waitCb.valid()) {
+            ev::call(waitCb.get(), ev::undefined(), {});
         }
 
         completed++;

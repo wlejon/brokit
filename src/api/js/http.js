@@ -173,10 +173,65 @@
     ServerResponse.prototype = Object.create(EventEmitter.prototype);
     ServerResponse.prototype.constructor = ServerResponse;
 
+    var HTTP_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+    var HTTP_INVALID_HEADER_VAL_RE = /[\r\n\x00-\x08\x0b-\x1f\x7f]/;
+    var HTTP_INVALID_PATH_RE = /[\x00-\x20\x7f]/;
+
+    function validateHeaderName(name) {
+        var s = String(name);
+        if (!HTTP_TOKEN_RE.test(s)) {
+            throw new TypeError('Invalid HTTP header name: ' + s);
+        }
+        return s;
+    }
+
+    function validateHeaderValue(name, value) {
+        if (Array.isArray(value)) {
+            for (var i = 0; i < value.length; i++) {
+                var item = String(value[i]);
+                if (HTTP_INVALID_HEADER_VAL_RE.test(item)) {
+                    throw new TypeError('Invalid character in header content ["' + name + '"]');
+                }
+            }
+            return value;
+        }
+        var s = String(value);
+        if (HTTP_INVALID_HEADER_VAL_RE.test(s)) {
+            throw new TypeError('Invalid character in header content ["' + name + '"]');
+        }
+        return value;
+    }
+
+    function validateStatusMessage(msg) {
+        var s = String(msg);
+        if (HTTP_INVALID_HEADER_VAL_RE.test(s)) {
+            throw new TypeError('Invalid character in statusMessage');
+        }
+        return s;
+    }
+
+    function validateMethod(method) {
+        var s = String(method);
+        if (!HTTP_TOKEN_RE.test(s)) {
+            throw new TypeError('Invalid HTTP method: ' + s);
+        }
+        return s;
+    }
+
+    function validatePath(path) {
+        var s = String(path);
+        if (s.length === 0 || HTTP_INVALID_PATH_RE.test(s)) {
+            throw new TypeError('Invalid HTTP request path');
+        }
+        return s;
+    }
+
     ServerResponse.prototype.setHeader = function(name, value) {
         if (this.headersSent) throw new Error('Cannot set headers after they are sent to the client');
-        var key = String(name).toLowerCase();
-        this._headers[key] = { name: String(name), value: value };
+        var cleanName = validateHeaderName(name);
+        validateHeaderValue(cleanName, value);
+        var key = cleanName.toLowerCase();
+        this._headers[key] = { name: cleanName, value: value };
         return this;
     };
 
@@ -212,7 +267,7 @@
             statusMessage = undefined;
         }
         this.statusCode = statusCode | 0;
-        if (statusMessage !== undefined) this.statusMessage = String(statusMessage);
+        if (statusMessage !== undefined) this.statusMessage = validateStatusMessage(statusMessage);
         if (headers) {
             var keys = Object.keys(headers);
             for (var i = 0; i < keys.length; i++) {
@@ -224,7 +279,9 @@
 
     ServerResponse.prototype._serializeHeaders = function(knownBodyLength) {
         var code = this.statusCode | 0;
-        var reason = this.statusMessage !== undefined ? this.statusMessage : statusReason(code);
+        var reason = this.statusMessage !== undefined
+            ? validateStatusMessage(this.statusMessage)
+            : statusReason(code);
         var lines = ['HTTP/1.1 ' + code + ' ' + reason];
 
         var hasContentLen = this.hasHeader('content-length');
@@ -259,12 +316,14 @@
 
         for (var k in this._headers) {
             var entry = this._headers[k];
+            var hdrName = validateHeaderName(entry.name);
+            validateHeaderValue(hdrName, entry.value);
             if (Array.isArray(entry.value)) {
                 for (var j = 0; j < entry.value.length; j++) {
-                    lines.push(entry.name + ': ' + entry.value[j]);
+                    lines.push(hdrName + ': ' + entry.value[j]);
                 }
             } else {
-                lines.push(entry.name + ': ' + entry.value);
+                lines.push(hdrName + ': ' + entry.value);
             }
         }
 
@@ -489,10 +548,10 @@
         } else if (urlOrOpts && typeof urlOrOpts === 'object') {
             opts = Object.assign({}, urlOrOpts);
         }
-        this.method = (opts.method || 'GET').toUpperCase();
+        this.method = validateMethod((opts.method || 'GET').toUpperCase());
         this.host = opts.hostname || opts.host || '127.0.0.1';
         this.port = opts.port ? (+opts.port) : 80;
-        this.path = opts.path || '/';
+        this.path = validatePath(opts.path || '/');
         this._headers = {};
         this.setHeader('Host', this.host + (this.port !== 80 ? ':' + this.port : ''));
         this.setHeader('Connection', 'close');
@@ -512,7 +571,9 @@
     ClientRequest.prototype.constructor = ClientRequest;
 
     ClientRequest.prototype.setHeader = function(name, value) {
-        this._headers[String(name).toLowerCase()] = { name: String(name), value: value };
+        var cleanName = validateHeaderName(name);
+        validateHeaderValue(cleanName, value);
+        this._headers[cleanName.toLowerCase()] = { name: cleanName, value: value };
         return this;
     };
 
@@ -547,9 +608,17 @@
             this.setHeader('Content-Length', String(totalLen));
         }
 
-        var lines = [this.method + ' ' + this.path + ' HTTP/1.1'];
+        var lines = [validateMethod(this.method) + ' ' + validatePath(this.path) + ' HTTP/1.1'];
         for (var k in this._headers) {
-            lines.push(this._headers[k].name + ': ' + this._headers[k].value);
+            var hdrName = validateHeaderName(this._headers[k].name);
+            validateHeaderValue(hdrName, this._headers[k].value);
+            if (Array.isArray(this._headers[k].value)) {
+                for (var hj = 0; hj < this._headers[k].value.length; hj++) {
+                    lines.push(hdrName + ': ' + this._headers[k].value[hj]);
+                }
+            } else {
+                lines.push(hdrName + ': ' + this._headers[k].value);
+            }
         }
         var headStr = lines.join('\r\n') + '\r\n\r\n';
 
