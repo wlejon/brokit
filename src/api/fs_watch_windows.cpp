@@ -79,15 +79,9 @@ bool issueRead(WindowsState* st)
     return ok != FALSE;
 }
 
+// The first read is issued by startNative, so the loop only waits.
 void watcherLoop(FsWatcher* self, WindowsState* st)
 {
-    if (!issueRead(st)) {
-        DWORD err = GetLastError();
-        self->pushEvent(FsWatcher::EventType::Error,
-                        "ReadDirectoryChangesW failed: " + std::to_string(err));
-        return;
-    }
-
     while (!st->stop.load(std::memory_order_acquire)) {
         DWORD       bytes  = 0;
         ULONG_PTR   key    = 0;
@@ -178,6 +172,15 @@ bool FsWatcher::startNative(const std::string& path, bool recursive)
     }
     if (!CreateIoCompletionPort(st->dirHandle, st->iocp, kKeyDir, 1)) {
         errMsg_ = "CreateIoCompletionPort(assoc) failed: " + std::to_string(GetLastError());
+        return false;
+    }
+
+    // The watch is armed before fs.watch returns: a change made right after
+    // it is seen. Armed on the watcher thread instead, it was missed whenever
+    // the thread started late (right after a page reload, while the new
+    // page's scripts compile on every core).
+    if (!issueRead(st)) {
+        errMsg_ = "ReadDirectoryChangesW failed: " + std::to_string(GetLastError());
         return false;
     }
 
