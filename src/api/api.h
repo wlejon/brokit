@@ -198,6 +198,15 @@ void installHttpJS();
 /// Native SQLite bindings over the bundled sqlite3 (__brokit_sqlite_*).
 void installSqlite();
 void cleanupSqlite();
+/// require('crypto') as Node's module: createHash / createHmac over native
+/// incremental hashing (crypto_hash.h), plus the web crypto global's
+/// randomness and subtle. Requires installBuffer and installSubtleCrypto.
+void installCryptoHash();
+/// require('download'): an http(s) URL to a file on a native thread, resumed,
+/// retried and verified (download.cpp). Requires installTimers.
+void installDownload();
+/// Cancel this thread's downloads and forget their promises (a page reset).
+void resetDownloads();
 /// Node-compat `sqlite` (`node:sqlite`) module over installSqlite.
 void installSqliteJS();
 void installEventSource();

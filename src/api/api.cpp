@@ -332,6 +332,8 @@ void installAll()
     installHttpJS();
     installSqlite();
     installSqliteJS();
+    installCryptoHash();
+    installDownload();
 
     // require() must come last — after all modules are installed
     installRequire();
@@ -355,6 +357,7 @@ void resetPageState()
     resetChildProcesses();
     cleanupHttp();
     cleanupSqlite();           // databases opened by the page, closed so their locks go
+    resetDownloads();          // transfers cancelled; their .part files stay for a resume
 
     // Then the JS facades, which outlive the page with the realm: each lets
     // go of the old page's wrappers (and with them its listeners), so neither

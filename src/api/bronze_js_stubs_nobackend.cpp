@@ -95,4 +95,6 @@ void bronze_dgram_main() { evaluatePolyfill("dgram"); }
 void bronze_websocket_server_main() { evaluatePolyfill("websocket_server"); }
 void bronze_http_main() { evaluatePolyfill("http"); }
 void bronze_sqlite_main() { evaluatePolyfill("sqlite"); }
+void bronze_crypto_node_main() { evaluatePolyfill("crypto_node"); }
+void bronze_download_main() { evaluatePolyfill("download"); }
 }

@@ -66,6 +66,8 @@ else()
     bronze_compile_js(websocket_server   bronze_websocket_server_main)
     bronze_compile_js(http               bronze_http_main)
     bronze_compile_js(sqlite             bronze_sqlite_main)
+    bronze_compile_js(crypto_node        bronze_crypto_node_main)
+    bronze_compile_js(download           bronze_download_main)
 endif()
 
 ## ── Library ──────────────────────────────────────────────────────────────────
@@ -80,6 +82,8 @@ set(BROKIT_API_SOURCES
     crypto.cpp
     crypto_subtle.cpp
     crypto_subtle_kdf.cpp
+    crypto_hash.cpp
+    download.cpp
     encoding.cpp
     treewalker.cpp
     abort.cpp
