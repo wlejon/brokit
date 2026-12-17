@@ -473,8 +473,13 @@
         var ws = null;
 
         socket.on('data', function(chunk) {
-            var u8 = (chunk instanceof Uint8Array)
-                ? chunk : new Uint8Array(chunk);
+            // A plain view over the read's bytes, no copy: the net module hands
+            // a Buffer once the buffer module is installed, and Buffer is a
+            // Proxy, whose every index the frame parser would read through a trap
+            // (and which ArrayBuffer.isView does not count as a view).
+            var u8 = (chunk && chunk.buffer instanceof ArrayBuffer && typeof chunk.byteOffset === 'number')
+                ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+                : new Uint8Array(chunk);
             if (ws) { ws._feed(u8); return; }
 
             headerBuf = concatBytes(headerBuf, u8);
