@@ -36,6 +36,15 @@ std::string absoluteFsPath(const std::string& path, bool followLeaf = true);
 /// symlink loop is refused too).
 std::string fsRefusal(const std::string& resolved, FsAccess access, bool followLeaf = true);
 
+/// fsRefusal, also returning the path the gate was asked about (absolute,
+/// symlink-free): the one to open, so the file opened is the file checked.
+/// `resolved` is empty when no gate is installed (nothing was checked).
+struct FsCheck {
+    std::string refusal;
+    std::string resolved;
+};
+FsCheck fsCheck(const std::string& path, FsAccess access, bool followLeaf = true);
+
 /// The refusal as an Error with `message` and `code` (and `path` when one is
 /// given), built GC-safely. The result is fresh: root it before allocating.
 bronze::Value newAccessError(const std::string& message, const char* code, const std::string& path = {});

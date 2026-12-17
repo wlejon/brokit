@@ -98,6 +98,7 @@ set(BROKIT_API_SOURCES
     fs.cpp
     fs_fd.cpp
     fs_async.cpp
+    fs_nofollow.cpp
     fs_watch.cpp
     fs_watch_linux.cpp
     fs_watch_macos.cpp

@@ -213,6 +213,19 @@ var asyncFs = [
     fs.promises.readFile(root + '/ro/a.txt', 'utf8').then(function(t) { asyncErrs.allowedRead = t; })
 ];
 
+// The worker opens the path the gate checked, refusing links: a file swapped
+// for a link into deny/ right after the check, before the pool runs, is not
+// followed. Whatever the timing, the read is the original or an error, never
+// deny/'s contents.
+if (process.platform !== 'win32') {
+    fs.writeFileSync(root + '/open/swap.txt', 'original');
+    var swapRead = fs.promises.readFile(root + '/open/swap.txt', 'utf8').then(
+        function(t) { asyncErrs.swapped = t; }, function(e) { asyncErrs.swapped = e; });
+    fs.unlinkSync(root + '/open/swap.txt');
+    fs.symlinkSync(absDeny + sep + 'a.txt', root + '/open/swap.txt');
+    asyncFs.push(swapRead);
+}
+
 // ── network ─────────────────────────────────────────────────────────────────
 function checkNetRefusal(e, url, label) {
     assert(e !== null && e !== undefined, label + ' refused');
@@ -297,6 +310,12 @@ globalThis.__test_onDone = function() {
     checkFsRefusal(asyncErrs.fileHandle, 'write', 'ro/a.txt', 'promises.open w read-only');
     checkFsRefusal(asyncErrs.callback, 'read', 'deny/a.txt', 'fs.readFile callback denied');
     assertEqual(asyncErrs.allowedRead, 'ro-a', 'promises.readFile allowed');
+    if (process.platform !== 'win32') {
+        assert(asyncErrs.swapped !== 'deny-a',
+               'a file swapped for a link after the check is not followed: ' + asyncErrs.swapped);
+        assert(asyncErrs.swapped === 'original' || (asyncErrs.swapped && asyncErrs.swapped.code === 'ELOOP'),
+               'the swapped read is the original or ELOOP: ' + (asyncErrs.swapped && asyncErrs.swapped.code || asyncErrs.swapped));
+    }
 
     checkNetRefusal(netResults.http, 'http://127.0.0.1:' + portA + '/ok', 'fetch http');
     assertEqual(netResults.data, 'hello', 'fetch data: is not network');

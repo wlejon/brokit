@@ -13,6 +13,7 @@
 #include "api/access_policy.h"
 #include "api/api.h"
 #include "api/arg_reader.h"
+#include "api/fs_nofollow.h"
 #include "api/object_builder.h"
 
 #include <algorithm>
@@ -34,7 +35,10 @@
 #include <windows.h>
 #include <winioctl.h>
 #else
+#include <cerrno>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -210,9 +214,27 @@ Result readDir(const std::string& path, bool withFileTypes)
     return names;
 }
 
+// `noFollow`: `path` is the absolute, symlink-free path the gate checked, and
+// is opened refusing any link on the way (fs_nofollow.h), so a file swapped
+// for a symlink after the check is not followed.
 Result readFile(const std::string& path, bool asText,
-                bool hasOffset, int64_t offset, bool hasLength, int64_t length)
+                bool hasOffset, int64_t offset, bool hasLength, int64_t length, bool noFollow = false)
 {
+#if !defined(_WIN32)
+    {
+        const int fd = noFollow ? openNoFollow(path, O_RDONLY) : ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return errorFrom("open", path, std::error_code(errno, std::generic_category()));
+        FdRead r = readFdRange(fd, hasOffset, static_cast<uint64_t>(offset), hasLength, static_cast<uint64_t>(length));
+        ::close(fd);
+        if (r.isDir) return errorOf("EISDIR", "read", path, "illegal operation on a directory");
+        if (r.tooLarge) return errorOf("ERR_FS_FILE_TOO_LARGE", "read", path, "file slice exceeds maximum size");
+        if (r.err) return errorFrom("read", path, std::error_code(r.err, std::generic_category()));
+        if (asText) return Text{std::move(r.data)};
+        return Bytes{std::vector<uint8_t>(r.data.begin(), r.data.end())};
+    }
+#else
+    (void)noFollow;
+#endif
     std::error_code ec;
     if (fs::is_directory(u8p(path), ec)) return errorOf("EISDIR", "read", path, "illegal operation on a directory");
     std::ifstream f(u8p(path), std::ios::in | std::ios::binary);
@@ -322,8 +344,21 @@ Result readFile(const std::string& path, bool asText,
     return Bytes{std::move(out)};
 }
 
-Result writeFile(const std::string& path, const std::string& data, bool append)
+Result writeFile(const std::string& path, const std::string& data, bool append, bool noFollow = false)
 {
+#if !defined(_WIN32)
+    {
+        const int flags = O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC);
+        const int fd = noFollow ? openNoFollow(path, flags) : ::open(path.c_str(), flags | O_CLOEXEC, 0666);
+        if (fd < 0) return errorFrom("open", path, std::error_code(errno, std::generic_category()));
+        const int err = writeFdAll(fd, data);
+        const int closeErr = ::close(fd) == 0 ? 0 : errno;
+        if (err || closeErr) return errorFrom("write", path, std::error_code(err ? err : closeErr, std::generic_category()));
+        return std::monostate{};
+    }
+#else
+    (void)noFollow;
+#endif
     std::ofstream f(u8p(path), std::ios::out | std::ios::binary | (append ? std::ios::app : std::ios::trunc));
     if (!f) return errorOf("ENOENT", "open", path, "no such file or directory");
     f.write(data.data(), static_cast<std::streamsize>(data.size()));
@@ -516,18 +551,22 @@ bronze::Value js_fs_async(bronze::Value, std::span<const bronze::Value> a)
     bool refusedFollow = true;
     // followLeaf false: the op acts on the link itself (lstat, remove, rename,
     // a new symlink), so the link, not its target, is what is checked.
-    auto ask = [&](const std::string& path, FsAccess access, bool followLeaf = true) {
-        if (!refusal.empty()) return;
-        refusal = fsRefusal(path, access, followLeaf);
+    // Answers the path the gate checked (empty when no gate is installed), for
+    // a worker that opens it refusing links put in after the check.
+    auto ask = [&](const std::string& path, FsAccess access, bool followLeaf = true) -> std::string {
+        if (!refusal.empty()) return {};
+        FsCheck c = fsCheck(path, access, followLeaf);
+        refusal = std::move(c.refusal);
         if (!refusal.empty()) {
             refusedPath = path;
             refusedFollow = followLeaf;
         }
+        return std::move(c.resolved);
     };
 
     if (op == "readFile") {
         const std::string p = resolveFsPathOnThread(argString(a, 1), false);
-        ask(p, FsAccess::Read);
+        const std::string checked = ask(p, FsAccess::Read);
         bool text = false;
         bool hasOffset = false;
         bool hasLength = false;
@@ -555,15 +594,18 @@ bronze::Value js_fs_async(bronze::Value, std::span<const bronze::Value> a)
                 }
             }
         }
-        work = [p, text, hasOffset, offset, hasLength, length] {
-            return readFile(p, text, hasOffset, offset, hasLength, length);
+        work = [p, checked, text, hasOffset, offset, hasLength, length] {
+            return checked.empty() ? readFile(p, text, hasOffset, offset, hasLength, length)
+                                   : readFile(checked, text, hasOffset, offset, hasLength, length, true);
         };
     } else if (op == "writeFile" || op == "appendFile") {
         const std::string p = resolveFsPathOnThread(argString(a, 1), true);
-        ask(p, FsAccess::Write);
+        const std::string checked = ask(p, FsAccess::Write);
         std::string data = argBytes(a, 2);
         const bool append = op == "appendFile";
-        work = [p, data = std::move(data), append] { return writeFile(p, data, append); };
+        work = [p, checked, data = std::move(data), append] {
+            return checked.empty() ? writeFile(p, data, append) : writeFile(checked, data, append, true);
+        };
     } else if (op == "stat" || op == "lstat") {
         const std::string p = resolveFsPathOnThread(argString(a, 1), false);
         const bool follow = op == "stat";

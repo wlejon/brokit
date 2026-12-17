@@ -53,6 +53,15 @@ std::string fsRefusal(const std::string& resolved, FsAccess access, bool followL
         .refusal;
 }
 
+FsCheck fsCheck(const std::string& path, FsAccess access, bool followLeaf)
+{
+    if (path.find('\0') != std::string::npos) return {"path contains NUL byte", {}};
+    if (!accessPolicyActive()) return {};
+    ev::PathAccessAnswer a = ev::checkPathAccess(access == FsAccess::Write ? ev::AccessKind::Write : ev::AccessKind::Read,
+                                                 path, followLeaf);
+    return {std::move(a.refusal), std::move(a.resolved)};
+}
+
 bronze::Value newAccessError(const std::string& message, const char* code, const std::string& path)
 {
     return ev::newAccessError(message, code, path);
