@@ -84,6 +84,7 @@ set(BROKIT_API_SOURCES
     crypto_subtle_kdf.cpp
     crypto_hash.cpp
     download.cpp
+    download_core.cpp
     encoding.cpp
     treewalker.cpp
     abort.cpp
