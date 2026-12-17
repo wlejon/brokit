@@ -22,10 +22,16 @@ static thread_local std::vector<std::filesystem::path> g_requireDirStack;
 // script, or a timer or event handler it left behind, has no file of its own
 // on the stack. The host sets it to the app's directory; empty, the cwd.
 static thread_local std::filesystem::path g_requireBase;
+static thread_local RequireEvaluator g_requireEvaluator;
 
 void setRequireBasePath(const std::filesystem::path& dir)
 {
     g_requireBase = dir;
+}
+
+void setRequireEvaluator(RequireEvaluator evaluator)
+{
+    g_requireEvaluator = std::move(evaluator);
 }
 
 void pushRequireDir(const std::filesystem::path& dir)
@@ -172,6 +178,18 @@ static bronze::Value load_file_module(const std::string& spec)
         "  globalThis.__brokit_module_cache[__file] = module.exports;\n"
         "  globalThis.__brokit_module_last_exports = module.exports;\n"
         "})();\n";
+
+    if (g_requireEvaluator) {
+        ev::CallResult res = g_requireEvaluator(wrapped, file);
+        ev::Persistent thrown{res.thrown ? res.value : ev::undefined()};
+        ev::Persistent cacheAfter(ev::getGlobal("__brokit_module_cache"));
+        if (res.thrown) {
+            // A module that threw is not cached: the next require() runs it again, as Node does.
+            if (ev::isObject(cacheAfter.get())) ev::setProperty(cacheAfter.get(), file, ev::undefined());
+            return ev::throwValue(thrown.get());
+        }
+        return ev::isObject(cacheAfter.get()) ? ev::getProperty(cacheAfter.get(), file) : ev::undefined();
+    }
 
     Runtime rt;
     bool ok = rt.eval(wrapped, file);

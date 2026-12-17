@@ -92,6 +92,17 @@ void popRequireDir();
 /// like addFsBasePath; unset, the working directory.
 void setRequireBasePath(const std::filesystem::path& dir);
 
+/// How require() runs a .js module's CommonJS envelope (the module's text
+/// wrapped in a function, `code`) for the file `file`. Unset, brokit builds
+/// the envelope into a native shared library (Runtime::eval), which costs a
+/// full ahead-of-time compile of every module on every launch. A host with an
+/// in-process evaluator (and its code cache) sets this, per thread like
+/// setRequireBasePath, so an unchanged module graph loads from the cache. What
+/// the module threw comes back as the result's thrown value and is rethrown to
+/// the require() caller as it was.
+using RequireEvaluator = std::function<bronze::embed::CallResult(const std::string& code, const std::string& file)>;
+void setRequireEvaluator(RequireEvaluator evaluator);
+
 struct RequireDirGuard {
     explicit RequireDirGuard(const std::filesystem::path& dir) {
         pushRequireDir(dir);

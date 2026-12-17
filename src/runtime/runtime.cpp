@@ -117,6 +117,16 @@ fs::path privateScratchDir()
         char* created = ::mkdtemp(buf.data());
         if (!created) return base / "brokit_build";
         ::chmod(created, 0700);
+        // The directory is this process's alone, and every image in it is
+        // unlinked as soon as it is mapped: it goes at exit, where each
+        // process left one behind in the temp dir before.
+        // Its own copy, never destroyed: the function runs after this
+        // static's destructor (registered before the static finished).
+        static const fs::path* atExitDir = new fs::path(created);
+        std::atexit([] {
+            std::error_code rmEc;
+            fs::remove_all(*atExitDir, rmEc);
+        });
         return fs::path(created);
     }();
     return dir;
