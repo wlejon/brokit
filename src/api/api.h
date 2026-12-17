@@ -206,6 +206,7 @@ void installCryptoHash();
 /// retried and verified (download.cpp). Requires installTimers.
 void installDownload();
 /// Cancel this thread's downloads and forget their promises (a page reset).
+/// A JS thread that ends calls it before it exits (download.cpp says why).
 void resetDownloads();
 /// Node-compat `sqlite` (`node:sqlite`) module over installSqlite.
 void installSqliteJS();

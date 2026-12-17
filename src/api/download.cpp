@@ -10,7 +10,10 @@
 // (poll() answers the download's State::Check).
 //
 // Downloads belong to the JS thread that started them (a thread_local table):
-// a page reset cancels them (resetDownloads), and the thread's exit joins them.
+// a page reset cancels them (resetDownloads), and so must a thread that ends
+// before it exits: on Windows a thread_local's destructor runs under the
+// loader lock, which each download's own thread needs in order to end, so a
+// join there never returns.
 
 #include "api/api.h"
 #include "api/access_policy.h"
@@ -49,7 +52,7 @@ struct Table {
 
 Table& table()
 {
-    thread_local Table t;  // its destructor cancels and joins what is left
+    thread_local Table t;  // emptied by resetDownloads before its thread ends
     return t;
 }
 
