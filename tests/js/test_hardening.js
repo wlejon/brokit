@@ -137,7 +137,7 @@ function expectThrows(fn, label) {
 {
     var path = require('path');
     assertEqual(path.normalize(''), '.', 'path normalize empty');
-    assertEqual(path.normalize('a/../../b/./c/..'), '../b', 'path normalize dotdots');
+    assertEqual(path.normalize('a/../../b/./c/..'), '..' + path.sep + 'b', 'path normalize dotdots');
     assertEqual(path.join(), '.', 'path join no args');
     assertEqual(path.dirname('/'), '/', 'path dirname root');
     assertEqual(path.basename('///'), '', 'path basename slashes');
