@@ -513,10 +513,16 @@ bronze::Value js_fs_async(bronze::Value, std::span<const bronze::Value> a)
     const std::string op = argString(a, 0);
     std::function<Result()> work;
     std::string refusal, refusedPath;
-    auto ask = [&](const std::string& path, FsAccess access) {
+    bool refusedFollow = true;
+    // followLeaf false: the op acts on the link itself (lstat, remove, rename,
+    // a new symlink), so the link, not its target, is what is checked.
+    auto ask = [&](const std::string& path, FsAccess access, bool followLeaf = true) {
         if (!refusal.empty()) return;
-        refusal = fsRefusal(path, access);
-        if (!refusal.empty()) refusedPath = path;
+        refusal = fsRefusal(path, access, followLeaf);
+        if (!refusal.empty()) {
+            refusedPath = path;
+            refusedFollow = followLeaf;
+        }
     };
 
     if (op == "readFile") {
@@ -560,8 +566,8 @@ bronze::Value js_fs_async(bronze::Value, std::span<const bronze::Value> a)
         work = [p, data = std::move(data), append] { return writeFile(p, data, append); };
     } else if (op == "stat" || op == "lstat") {
         const std::string p = resolveFsPathOnThread(argString(a, 1), false);
-        ask(p, FsAccess::Read);
         const bool follow = op == "stat";
+        ask(p, FsAccess::Read, follow);
         work = [p, follow] { return statPath(p, follow); };
     } else if (op == "fstat") {
         const int fd = a.size() > 1 ? i32At(a, 1) : -1;
@@ -590,7 +596,7 @@ bronze::Value js_fs_async(bronze::Value, std::span<const bronze::Value> a)
         };
     } else if (op == "rm" || op == "rmdir" || op == "unlink") {
         const std::string p = resolveFsPathOnThread(argString(a, 1), false);
-        ask(p, FsAccess::Write);
+        ask(p, FsAccess::Write, false);
         const bool recursive = op == "rm" && argBool(a, 2);
         const bool force = op == "rm" && argBool(a, 3);
         const std::string syscall = op;
@@ -610,8 +616,10 @@ bronze::Value js_fs_async(bronze::Value, std::span<const bronze::Value> a)
         const std::string to = resolveFsPathOnThread(argString(a, 2), true);
         const bool copy = op == "copyFile";
         // A rename writes both ends (the source goes away); a copy reads one.
-        ask(from, copy ? FsAccess::Read : FsAccess::Write);
-        ask(to, FsAccess::Write);
+        // A rename moves the links themselves; a copy reads through the source
+        // and writes through the destination.
+        ask(from, copy ? FsAccess::Read : FsAccess::Write, copy);
+        ask(to, FsAccess::Write, copy);
         work = [from, to, copy]() -> Result {
             std::error_code ec;
             if (copy) fs::copy_file(u8p(from), u8p(to), fs::copy_options::overwrite_existing, ec);
@@ -656,10 +664,10 @@ bronze::Value js_fs_async(bronze::Value, std::span<const bronze::Value> a)
         }
     } else if (op == "utimes" || op == "lutimes") {
         const std::string p = resolveFsPathOnThread(argString(a, 1), false);
-        ask(p, FsAccess::Write);
+        const bool follow = (op == "utimes");
+        ask(p, FsAccess::Write, follow);
         const double atimeSec = a.size() > 2 ? ev::toDouble(a[2]) : 0.0;
         const double mtimeSec = a.size() > 3 ? ev::toDouble(a[3]) : 0.0;
-        const bool follow = (op == "utimes");
         const char* syscall = follow ? "utime" : "lutime";
         work = [p, atimeSec, mtimeSec, follow, syscall]() -> Result {
             std::error_code ec = utimesPath(p, atimeSec, mtimeSec, follow);
@@ -716,7 +724,7 @@ bronze::Value js_fs_async(bronze::Value, std::span<const bronze::Value> a)
         const std::string target = argString(a, 1);
         const std::string resolvedTarget = resolveFsPathOnThread(target, false);
         const std::string linkPath = resolveFsPathOnThread(argString(a, 2), true);
-        ask(linkPath, FsAccess::Write);
+        ask(linkPath, FsAccess::Write, false);
         const std::string type = argString(a, 3);
         work = [target, resolvedTarget, linkPath, type]() -> Result {
             std::error_code ec;
@@ -738,7 +746,7 @@ bronze::Value js_fs_async(bronze::Value, std::span<const bronze::Value> a)
         return ev::throwTypeError(("fs: no asynchronous '" + op + "'").c_str());
     }
 
-    if (!refusal.empty()) return rejectedAccessPromise(refusal, kFsDeniedCode, absoluteFsPath(refusedPath));
+    if (!refusal.empty()) return rejectedAccessPromise(refusal, kFsDeniedCode, absoluteFsPath(refusedPath, refusedFollow));
 
     Pending& pend = pending();
     const uint64_t id = pend.next++;

@@ -17,6 +17,7 @@ var root = 'brokit_access_test_' + process.pid;
 fs.rmSync(root, { recursive: true, force: true });
 fs.mkdirSync(root + '/open', { recursive: true });
 fs.mkdirSync(root + '/deny', { recursive: true });
+fs.mkdirSync(root + '/deny/sub', { recursive: true });
 fs.mkdirSync(root + '/ro', { recursive: true });
 ['open', 'deny', 'ro'].forEach(function(d) {
     fs.writeFileSync(root + '/' + d + '/a.txt', d + '-a');
@@ -95,6 +96,33 @@ checkFsRefusal(thrown(function() { fs.utimesSync(root + '/ro/a.txt', 1, 1); }), 
 checkFsRefusal(thrown(function() { fs.truncateSync(root + '/ro/a.txt', 0); }), 'write', 'ro/a.txt', 'truncateSync read-only');
 checkFsRefusal(thrown(function() { fs.symlinkSync('a.txt', root + '/ro/link'); }), 'write', 'ro/link', 'symlinkSync read-only');
 assertEqual(fs.readFileSync(root + '/ro/a.txt', 'utf8'), 'ro-a', 'the read-only file is untouched');
+
+// A link the app made in its own folder is the app's to lstat, rename and
+// remove, wherever it points (and dangling or not); reading or writing
+// through it is asked about its target.
+if (process.platform !== 'win32') {
+    fs.symlinkSync(absDeny + sep + 'a.txt', root + '/open/to-deny');
+    fs.symlinkSync(absRoot + sep + 'ro' + sep + 'gone.txt', root + '/open/dangling-ro');
+    checkFsRefusal(thrown(function() { fs.readFileSync(root + '/open/to-deny'); }), 'read', 'deny/a.txt', 'read through a link into deny');
+    checkFsRefusal(thrown(function() { fs.writeFileSync(root + '/open/dangling-ro', 'x'); }), 'write', 'ro/gone.txt', 'write through a dangling link into ro');
+    assert(fs.lstatSync(root + '/open/to-deny').isSymbolicLink(), 'lstat of the app\'s own link');
+    fs.renameSync(root + '/open/to-deny', root + '/open/to-deny-2');
+    fs.unlinkSync(root + '/open/to-deny-2');
+    fs.rmSync(root + '/open/dangling-ro');
+    assertEqual(fs.existsSync(root + '/open/to-deny-2'), false, 'the app removed its own link');
+    // `..` after a link is the link target's parent: open/lnk -> deny/sub, so
+    // open/lnk/../a.txt is deny/a.txt.
+    fs.symlinkSync(absDeny + sep + 'sub', root + '/open/lnk');
+    checkFsRefusal(thrown(function() { fs.readFileSync(root + '/open/lnk/../a.txt'); }), 'read', 'deny/a.txt', 'link/.. is the target\'s parent');
+    fs.unlinkSync(root + '/open/lnk');
+    // A loop is refused rather than walked forever.
+    fs.symlinkSync('loop-b', root + '/open/loop-a');
+    fs.symlinkSync('loop-a', root + '/open/loop-b');
+    var loopErr = thrown(function() { fs.readFileSync(root + '/open/loop-a'); });
+    assert(loopErr !== null && loopErr.code === 'EACCES', 'a symlink loop is refused');
+    fs.unlinkSync(root + '/open/loop-a');
+    fs.unlinkSync(root + '/open/loop-b');
+}
 
 // existsSync answers false for a refused path rather than throwing.
 assertEqual(fs.existsSync(root + '/deny/a.txt'), false, 'existsSync of a denied path is false');

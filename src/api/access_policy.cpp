@@ -15,12 +15,6 @@ namespace brokit::api {
 
 namespace {
 
-fs::path u8p(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
-std::string u8s(const fs::path& p)
-{
-    std::u8string u = p.u8string();
-    return std::string(u.begin(), u.end());
-}
 
 }  // namespace
 
@@ -44,52 +38,19 @@ std::string checkNetAccess(const std::string& url)
     return ev::checkAccess(ev::AccessKind::Net, url);
 }
 
-std::string absoluteFsPath(const std::string& path)
+std::string absoluteFsPath(const std::string& path, bool followLeaf)
 {
-    std::error_code ec;
-    fs::path p = u8p(path);
-    fs::path cur = fs::absolute(p, ec);
-    if (ec) cur = p;
-    // Walk components resolving every symlink (including dangling ones) so a
-    // non-existent target behind a symlink resolves to the real destination.
-    for (int hop = 0; hop < 40; ++hop) {
-        fs::path resolved;
-        bool restarted = false;
-        for (auto it = cur.begin(); it != cur.end(); ++it) {
-            const fs::path& comp = *it;
-            if (comp == "." || comp.empty()) continue;
-            if (comp == "..") {
-                if (resolved.has_relative_path()) resolved = resolved.parent_path();
-                continue;
-            }
-            resolved /= comp;
-            if (!resolved.has_relative_path()) continue;
-            ec.clear();
-            const fs::file_status st = fs::symlink_status(resolved, ec);
-            if (!ec && fs::is_symlink(st)) {
-                const fs::path target = fs::read_symlink(resolved, ec);
-                if (!ec) {
-                    fs::path next = target.is_absolute() ? target : (resolved.parent_path() / target);
-                    ++it;
-                    for (; it != cur.end(); ++it) next /= *it;
-                    cur = std::move(next);
-                    restarted = true;
-                    break;
-                }
-            }
-        }
-        if (!restarted) {
-            return u8s((resolved.empty() ? cur : resolved).lexically_normal());
-        }
-    }
-    return u8s(cur.lexically_normal());
+    // The walk every library asks the gate with (bronze embed_access.h, "Paths").
+    return ev::resolveAccessPath(path, followLeaf).path;
 }
 
-std::string fsRefusal(const std::string& resolved, FsAccess access)
+std::string fsRefusal(const std::string& resolved, FsAccess access, bool followLeaf)
 {
     if (resolved.find('\0') != std::string::npos) return "path contains NUL byte";
     if (!accessPolicyActive()) return {};
-    return checkFsAccess(absoluteFsPath(resolved), access);
+    return ev::checkPathAccess(access == FsAccess::Write ? ev::AccessKind::Write : ev::AccessKind::Read, resolved,
+                               followLeaf)
+        .refusal;
 }
 
 bronze::Value newAccessError(const std::string& message, const char* code, const std::string& path)
@@ -102,9 +63,9 @@ bronze::Value throwAccessError(const std::string& message, const char* code, con
     return ev::throwAccessError(message, code, path);
 }
 
-bronze::Value throwFsDenied(const std::string& refusal, const std::string& resolved)
+bronze::Value throwFsDenied(const std::string& refusal, const std::string& resolved, bool followLeaf)
 {
-    return throwAccessError(refusal, kFsDeniedCode, absoluteFsPath(resolved));
+    return throwAccessError(refusal, kFsDeniedCode, absoluteFsPath(resolved, followLeaf));
 }
 
 bronze::Value rejectedAccessPromise(const std::string& message, const char* code, const std::string& path)

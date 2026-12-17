@@ -609,7 +609,7 @@ static bronze::Value js_lstatSync(bronze::Value, std::span<const bronze::Value> 
     std::string rawPath = ev::toUtf8(a[0]);
     std::string resolved = resolveFsPath(rawPath.c_str());
 
-    if (auto r = fsRefusal(resolved, FsAccess::Read); !r.empty()) return throwFsDenied(r, resolved);
+    if (auto r = fsRefusal(resolved, FsAccess::Read, false); !r.empty()) return throwFsDenied(r, resolved, false);
 
     StatFields sf;
     std::error_code ec;
@@ -710,7 +710,7 @@ static bronze::Value js_rmdirSync(bronze::Value, std::span<const bronze::Value> 
     std::string rawPath = ev::toUtf8(a[0]);
     std::string resolved = resolveFsPath(rawPath.c_str());
 
-    if (auto r = fsRefusal(resolved, FsAccess::Write); !r.empty()) return throwFsDenied(r, resolved);
+    if (auto r = fsRefusal(resolved, FsAccess::Write, false); !r.empty()) return throwFsDenied(r, resolved, false);
 
     std::error_code ec;
     fs::remove(u8p(resolved), ec);
@@ -739,7 +739,7 @@ static bronze::Value js_rmSync(bronze::Value, std::span<const bronze::Value> a)
 
     // Asked before the existence test, so `force` does not make a refused
     // path read as quietly absent.
-    if (auto r = fsRefusal(resolved, FsAccess::Write); !r.empty()) return throwFsDenied(r, resolved);
+    if (auto r = fsRefusal(resolved, FsAccess::Write, false); !r.empty()) return throwFsDenied(r, resolved, false);
 
     std::error_code ec;
     const fs::path p = u8p(resolved);
@@ -767,7 +767,7 @@ static bronze::Value js_unlinkSync(bronze::Value, std::span<const bronze::Value>
     std::string rawPath = ev::toUtf8(a[0]);
     std::string resolved = resolveFsPath(rawPath.c_str());
 
-    if (auto r = fsRefusal(resolved, FsAccess::Write); !r.empty()) return throwFsDenied(r, resolved);
+    if (auto r = fsRefusal(resolved, FsAccess::Write, false); !r.empty()) return throwFsDenied(r, resolved, false);
 
     std::error_code ec;
     fs::remove(u8p(resolved), ec);
@@ -785,8 +785,8 @@ static bronze::Value js_renameSync(bronze::Value, std::span<const bronze::Value>
     std::string oldResolved = resolveFsPath(ev::toUtf8(a[0]).c_str());
     std::string newResolved = resolveFsPath(ev::toUtf8(a[1]).c_str(), /*forCreate=*/true);
     // Both ends are written: the source goes away.
-    if (auto r = fsRefusal(oldResolved, FsAccess::Write); !r.empty()) return throwFsDenied(r, oldResolved);
-    if (auto r = fsRefusal(newResolved, FsAccess::Write); !r.empty()) return throwFsDenied(r, newResolved);
+    if (auto r = fsRefusal(oldResolved, FsAccess::Write, false); !r.empty()) return throwFsDenied(r, oldResolved, false);
+    if (auto r = fsRefusal(newResolved, FsAccess::Write, false); !r.empty()) return throwFsDenied(r, newResolved, false);
 
     std::error_code ec;
     fs::rename(u8p(oldResolved), u8p(newResolved), ec);
@@ -905,7 +905,7 @@ static bronze::Value js_symlinkSync(bronze::Value, std::span<const bronze::Value
     std::string type = (a.size() >= 3 && ev::isString(a[2])) ? ev::toUtf8(a[2]) : "";
     // The link is what is written. Its target is not opened here, and what is
     // later opened through the link is asked of by its canonical path.
-    if (auto r = fsRefusal(resolvedPath, FsAccess::Write); !r.empty()) return throwFsDenied(r, resolvedPath);
+    if (auto r = fsRefusal(resolvedPath, FsAccess::Write, false); !r.empty()) return throwFsDenied(r, resolvedPath, false);
 
     std::error_code ec;
     makeFsLink(target, resolveFsPath(target.c_str()), resolvedPath, type, ec);

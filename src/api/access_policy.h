@@ -25,13 +25,16 @@ inline constexpr const char* kNetDeniedCode = "ERR_ACCESS_DENIED";
 /// (an absolute path, a command line) when there is nothing to ask.
 bool accessPolicyActive();
 
-/// `path` as the fs hook receives it: absolute (a relative path is taken
-/// against the process's working directory) and lexically normal.
-std::string absoluteFsPath(const std::string& path);
+/// `path` as the fs hook receives it: bronze's resolveAccessPath (absolute,
+/// every symlink followed, `..` taken from the folder reached). With
+/// `followLeaf` false the last component is not followed: the subject of a
+/// remove, a rename, an lstat or a new symlink is the link itself.
+std::string absoluteFsPath(const std::string& path, bool followLeaf = true);
 
 /// checkFsAccess on `resolved` (a path after mounts and base paths) made
-/// absolute: "" when allowed, else the refusal.
-std::string fsRefusal(const std::string& resolved, FsAccess access);
+/// absolute as above: "" when allowed, else the refusal (a NUL byte or a
+/// symlink loop is refused too).
+std::string fsRefusal(const std::string& resolved, FsAccess access, bool followLeaf = true);
 
 /// The refusal as an Error with `message` and `code` (and `path` when one is
 /// given), built GC-safely. The result is fresh: root it before allocating.
@@ -42,7 +45,7 @@ bronze::Value newAccessError(const std::string& message, const char* code, const
 bronze::Value throwAccessError(const std::string& message, const char* code, const std::string& path = {});
 
 /// Throw an fs refusal for `resolved` (code EACCES, `path` the absolute path).
-bronze::Value throwFsDenied(const std::string& refusal, const std::string& resolved);
+bronze::Value throwFsDenied(const std::string& refusal, const std::string& resolved, bool followLeaf = true);
 
 /// A promise already rejected with newAccessError.
 bronze::Value rejectedAccessPromise(const std::string& message, const char* code, const std::string& path = {});
