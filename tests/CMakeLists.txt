@@ -47,7 +47,10 @@ foreach(js ${BROKIT_JS_TESTS})
     # running at once under `ctest -j`.
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/${name}" "${CMAKE_CURRENT_BINARY_DIR}/run/${name}_gcstress")
     set(_brokit_unopt "0")
-    if(CMAKE_BUILD_TYPE STREQUAL "Debug" OR CMAKE_CXX_FLAGS MATCHES "coverage|sanitize")
+    # A single-config build with no build type compiles without optimization
+    # too (no -O at all), and times like Debug.
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug" OR CMAKE_CXX_FLAGS MATCHES "coverage|sanitize" OR
+       (NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE))
         set(_brokit_unopt "1")
     endif()
     add_test(NAME ${name} COMMAND brokit_test "${js}")

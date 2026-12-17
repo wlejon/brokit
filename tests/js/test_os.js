@@ -86,9 +86,10 @@ Object.keys(ifaces).forEach(function(name) {
         assert(e.cidr === e.address + '/' + e.cidr.split('/')[1], name + ' cidr: ' + e.cidr);
         assert(typeof e.internal === 'boolean', name + ' internal');
         if (e.family === 'IPv6') assert(typeof e.scopeid === 'number', name + ' scopeid');
-        if (e.internal && e.family === 'IPv4') {
+        // A host may put more addresses on the loopback interface (WSL adds
+        // 10.255.255.254/32 to lo): 127.0.0.1/8 must be among them.
+        if (e.internal && e.family === 'IPv4' && e.address === '127.0.0.1') {
             sawInternal = true;
-            assertEqual(e.address, '127.0.0.1', 'the loopback address');
             assertEqual(e.netmask, '255.0.0.0', 'the loopback netmask');
         }
     });
