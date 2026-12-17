@@ -221,8 +221,10 @@ if (process.platform !== 'win32') {
     fs.writeFileSync(root + '/open/swap.txt', 'original');
     var swapRead = fs.promises.readFile(root + '/open/swap.txt', 'utf8').then(
         function(t) { asyncErrs.swapped = t; }, function(e) { asyncErrs.swapped = e; });
-    fs.unlinkSync(root + '/open/swap.txt');
-    fs.symlinkSync(absDeny + sep + 'a.txt', root + '/open/swap.txt');
+    // Replace atomically so the worker sees either the original file or the
+    // link, never an ENOENT gap between unlink and symlink.
+    fs.symlinkSync(absDeny + sep + 'a.txt', root + '/open/swap.tmp');
+    fs.renameSync(root + '/open/swap.tmp', root + '/open/swap.txt');
     asyncFs.push(swapRead);
 }
 
