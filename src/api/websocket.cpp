@@ -1,7 +1,4 @@
-#include "api/api.h"
-#include "api/access_policy.h"
-#include "api/arg_reader.h"
-#include "api/object_builder.h"
+#include "api/net_internal.h"
 
 #include <cstring>
 #include <string>
@@ -9,8 +6,7 @@
 #include <unordered_map>
 #include <span>
 #include <array>
-#include <thread>
-#include <chrono>
+#include <deque>
 
 #include <curl/curl.h>
 
@@ -39,6 +35,17 @@ struct WSConnection {
     // Partial frame accumulator
     std::vector<uint8_t> partialData;
     bool partialBinary = false;
+
+    // Messages not yet taken by the socket, in the order they were sent. The
+    // first may be partly gone: curl wants the rest of it before any other.
+    struct Outgoing {
+        std::vector<uint8_t> data;
+        size_t sent = 0;
+        unsigned int flags = 0;
+    };
+    std::deque<Outgoing> outbox;
+    // The last tick stopped reading at its budget, with more to be had.
+    bool moreToRead = false;
 
     // Close info
     int closeCode = 0;
@@ -203,25 +210,56 @@ static bronze::Value js_ws_connect(bronze::Value, std::span<const bronze::Value>
     return result.build();
 }
 
-static CURLcode ws_send_all(CURL* easy, const void* buffer, size_t buflen, unsigned int flags)
+// Hand the socket as much of the outbox as it takes now; the tick sends the
+// rest as it drains. False when the connection has failed, which closes it.
+static bool ws_flush(WSConnection* conn)
 {
-    const uint8_t* ptr = static_cast<const uint8_t*>(buffer);
-    size_t offset = 0;
-    CURLcode rc = CURLE_OK;
-
-    for (int retry = 0; retry < 50; retry++) {
+    while (!conn->outbox.empty()) {
+        WSConnection::Outgoing& out = conn->outbox.front();
         size_t sent = 0;
-        rc = curl_ws_send(easy, ptr + offset, buflen - offset, &sent, 0, flags);
-        offset += sent;
-        if (rc == CURLE_OK) {
-            if (offset >= buflen) return CURLE_OK;
-        } else if (rc == CURLE_AGAIN) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        } else {
-            return rc;
+        const CURLcode rc = curl_ws_send(conn->easy, out.data.data() + out.sent,
+                                         out.data.size() - out.sent, &sent, 0, out.flags);
+        out.sent += sent;
+        if (rc == CURLE_AGAIN) return true;
+        if (rc != CURLE_OK) {
+            conn->outbox.clear();
+            if (conn->state != 3) {
+                conn->state = 3;
+                if (conn->closeCode == 0) conn->closeCode = 1006;
+                if (conn->errorMsg.empty())
+                    conn->errorMsg = std::string("curl_ws_send: ") + curl_easy_strerror(rc);
+            }
+            return false;
         }
+        if (out.sent < out.data.size()) {
+            if (sent == 0) return true;
+            continue;
+        }
+        conn->outbox.pop_front();
     }
-    return rc;
+    return true;
+}
+
+static bool ws_send(WSConnection* conn, std::vector<uint8_t> data, unsigned int flags)
+{
+    conn->outbox.push_back({std::move(data), 0, flags});
+    return ws_flush(conn);
+}
+
+bool addWebSocketFds(const std::function<void(socket_t, bool)>& add)
+{
+    // A handshake has no one socket of ours to wait on (a name being looked
+    // up has none at all), and a read that stopped at its budget is ready now.
+    bool ready = !g_ws_connecting.empty();
+    for (auto& [id, conn] : g_ws_conns) {
+        if (!conn->inbox.empty() || conn->moreToRead) ready = true;
+        if ((conn->state != 1 && conn->state != 2) || !conn->easy) continue;
+        curl_socket_t fd = CURL_SOCKET_BAD;
+        if (curl_easy_getinfo(conn->easy, CURLINFO_ACTIVESOCKET, &fd) != CURLE_OK ||
+            fd == CURL_SOCKET_BAD) continue;
+        add(fd, !conn->outbox.empty());
+    }
+    return ready;
 }
 
 // ---------------------------------------------------------------------------
@@ -261,11 +299,21 @@ static bronze::Value js_ws_send(bronze::Value, std::span<const bronze::Value> ar
 
     auto it = g_ws_conns.find(id);
     if (it == g_ws_conns.end() || it->second->state != 1) return ev::fromBool(false);
-    WSConnection* conn = it->second;
+    return ev::fromBool(ws_send(it->second, std::move(payload), binary ? CURLWS_BINARY : CURLWS_TEXT));
+}
 
-    CURLcode rc = ws_send_all(conn->easy, payload.data(), payload.size(),
-                              binary ? CURLWS_BINARY : CURLWS_TEXT);
-    return ev::fromBool(rc == CURLE_OK);
+// ---------------------------------------------------------------------------
+// __brokit_ws_buffered(id) → bytes of data sent but not yet taken by the socket
+// ---------------------------------------------------------------------------
+static bronze::Value js_ws_buffered(bronze::Value, std::span<const bronze::Value> args)
+{
+    ArgReader reader(args);
+    auto it = g_ws_conns.find(args.empty() ? -1 : reader.getInt(0, -1));
+    if (it == g_ws_conns.end()) return ev::fromDouble(0);
+    size_t bytes = 0;
+    for (const auto& out : it->second->outbox)
+        if (out.flags & (CURLWS_TEXT | CURLWS_BINARY)) bytes += out.data.size() - out.sent;
+    return ev::fromDouble(static_cast<double>(bytes));
 }
 
 // ---------------------------------------------------------------------------
@@ -312,10 +360,11 @@ static bronze::Value js_ws_close(bronze::Value, std::span<const bronze::Value> a
     payload.push_back(static_cast<uint8_t>(code & 0xFF));
     payload.insert(payload.end(), reason.begin(), reason.end());
 
-    ws_send_all(conn->easy, payload.data(), payload.size(), CURLWS_CLOSE);
-
     conn->closeCode = code;
     conn->closeReason = reason;
+
+    // (Behind whatever is still to go: a close does not cut off what was sent.)
+    ws_send(conn, std::move(payload), CURLWS_CLOSE);
 
     return ev::fromBool(true);
 }
@@ -464,13 +513,23 @@ static bronze::Value js_ws_tick(bronze::Value, std::span<const bronze::Value>)
         if (conn->state != 1 && conn->state != 2) continue;
         if (!conn->easy) continue;
 
-        char buf[4096];
-        for (int polls = 0; polls < 10; polls++) {
+        if (!ws_flush(conn)) continue;
+
+        // A tick reads what has come, to a budget that leaves the page its
+        // frame: a large message takes a few ticks, not a few hundred.
+        static thread_local std::vector<char> room(64 * 1024);
+        constexpr size_t kBudget = 8 * 1024 * 1024;
+        char* const buf = room.data();
+        conn->moreToRead = false;
+        for (size_t taken = 0;;) {
+            if (taken >= kBudget) { conn->moreToRead = true; break; }
             size_t nread = 0;
             const struct curl_ws_frame* meta = nullptr;
-            CURLcode rc = curl_ws_recv(conn->easy, buf, sizeof(buf), &nread, &meta);
+            CURLcode rc = curl_ws_recv(conn->easy, buf, room.size(), &nread, &meta);
 
             if (rc == CURLE_AGAIN) break;
+            // (Never nothing, so that empty frames end too.)
+            taken += nread + 64;
             if (rc != CURLE_OK) {
                 if (conn->state != 3) {
                     conn->state = 3;
@@ -499,26 +558,16 @@ static bronze::Value js_ws_tick(bronze::Value, std::span<const bronze::Value>)
             }
 
             if (meta->flags & CURLWS_PING) {
-                ws_send_all(conn->easy, buf, nread, CURLWS_PONG);
+                if (!ws_send(conn, std::vector<uint8_t>(buf, buf + nread), CURLWS_PONG)) break;
                 continue;
             }
 
-            if ((meta->flags & CURLWS_TEXT) || (meta->flags & CURLWS_BINARY)) {
-                bool binary = (meta->flags & CURLWS_BINARY) != 0;
-
+            if (meta->flags & (CURLWS_TEXT | CURLWS_BINARY)) {
                 conn->partialData.insert(conn->partialData.end(), buf, buf + nread);
-                conn->partialBinary = binary;
+                conn->partialBinary = (meta->flags & CURLWS_BINARY) != 0;
 
-                if (meta->bytesleft == 0) {
-                    WSConnection::Message msg;
-                    msg.data = std::move(conn->partialData);
-                    msg.binary = conn->partialBinary;
-                    conn->inbox.push_back(std::move(msg));
-                    conn->partialData.clear();
-                }
-            } else if (meta->flags & CURLWS_CONT) {
-                conn->partialData.insert(conn->partialData.end(), buf, buf + nread);
-                if (meta->bytesleft == 0) {
+                // (CURLWS_CONT: another fragment of this message follows.)
+                if (meta->bytesleft == 0 && !(meta->flags & CURLWS_CONT)) {
                     WSConnection::Message msg;
                     msg.data = std::move(conn->partialData);
                     msg.binary = conn->partialBinary;
@@ -579,6 +628,7 @@ void installWebSocket()
     ev::registerFunction("__brokit_ws_close", js_ws_close);
     ev::registerFunction("__brokit_ws_recv", js_ws_recv);
     ev::registerFunction("__brokit_ws_state", js_ws_state);
+    ev::registerFunction("__brokit_ws_buffered", js_ws_buffered);
     ev::registerFunction("__brokit_ws_tick", js_ws_tick);
     ev::registerFunction("__brokit_ws_has_pending", js_ws_has_pending);
 }

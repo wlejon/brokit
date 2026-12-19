@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <span>
 #include <string>
@@ -90,5 +91,10 @@ struct NetHandle {
 void ensureSocketsInit();
 bool setNonBlocking(socket_t fd);
 std::unordered_map<int, NetHandle*>& netHandles();
+
+// The sockets of this thread's WebSocket clients (websocket.cpp): add(fd,
+// whether it has something to write) for each that is open. True when a tick
+// has something to do without waiting on one.
+bool addWebSocketFds(const std::function<void(socket_t, bool)>& add);
 
 } // namespace brokit::api

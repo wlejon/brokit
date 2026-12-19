@@ -2,6 +2,8 @@
 
 #include "api/net_internal.h"
 
+#include <algorithm>
+
 namespace brokit::api {
 
 namespace {
@@ -134,6 +136,13 @@ bool waitForNetEvents(double timeoutMs)
             break;
         }
     }
+
+    // (What a WebSocket client has ready is only found by its tick.)
+    if (addWebSocketFds([&](socket_t fd, bool writes) {
+            addFd(fd, rfds, hasRead);
+            if (writes) addFd(fd, wfds, hasWrite);
+        }))
+        timeoutMs = std::min(timeoutMs, 2.0);
 
     if (!hasRead && !hasWrite && !hasExcept) return false;
 

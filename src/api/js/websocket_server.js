@@ -27,6 +27,15 @@
     var MAX_MESSAGE = 64 * 1024 * 1024; // 64 MB reassembled-message cap → 1009
     var MAX_HEADER = 16 * 1024;         // handshake header cap
 
+    // A handler that throws does not stop the socket or the other handlers,
+    // and is reported as any listener's error is (event_target.js).
+    function hand(fn, self, event) {
+        try { fn.call(self, event); } catch (err) {
+            if (typeof globalThis.reportError === 'function') globalThis.reportError(err);
+            else console.error(err);
+        }
+    }
+
     // ── SHA-1 (handshake accept key only — not a general-purpose hash) ──────
     function sha1(bytes) {
         var ml = bytes.length;
@@ -183,7 +192,7 @@
         var list = this._listeners[event.type];
         if (list) {
             for (var i = 0; i < list.length; i++) {
-                try { list[i].call(this, event); } catch (e) {}
+                hand(list[i], this, event);
             }
         }
     };
@@ -248,7 +257,7 @@
         // send a close frame, then drop the TCP immediately — do not wait for
         // the peer's echo.
         var ev = { type: 'error', message: reason };
-        if (this._onerror) { try { this._onerror(ev); } catch (e) {} }
+        if (this._onerror) hand(this._onerror, this, ev);
         this._dispatch(ev);
         this.readyState = CLOSING;
         this._closeCode = code;
@@ -270,7 +279,7 @@
             reason: this._closeReason || '',
             wasClean: !!wasClean
         };
-        if (this._onclose) { try { this._onclose(ev); } catch (e) {} }
+        if (this._onclose) hand(this._onclose, this, ev);
         this._dispatch(ev);
     };
 
@@ -290,7 +299,7 @@
                 : data;
             ev = { type: 'message', data: payload };
         }
-        if (this._onmessage) { try { this._onmessage(ev); } catch (e) {} }
+        if (this._onmessage) hand(this._onmessage, this, ev);
         this._dispatch(ev);
     };
 

@@ -6,6 +6,15 @@
     var CLOSING = 2;
     var CLOSED = 3;
 
+    // A handler that throws does not stop the socket or the other handlers,
+    // and is reported as any listener's error is (event_target.js).
+    function hand(fn, self, event) {
+        try { fn.call(self, event); } catch (err) {
+            if (typeof globalThis.reportError === 'function') globalThis.reportError(err);
+            else console.error(err);
+        }
+    }
+
     function WebSocket(url, protocols) {
         if (!(this instanceof WebSocket))
             throw new TypeError("Failed to construct 'WebSocket': use 'new'");
@@ -19,7 +28,6 @@
 
         this.url = urlStr;
         this.readyState = CONNECTING;
-        this.bufferedAmount = 0;
         this.extensions = '';
         this.protocol = '';
         this.binaryType = 'blob'; // 'blob' or 'arraybuffer'
@@ -52,7 +60,7 @@
             if (self.readyState === CONNECTING) {
                 self.readyState = OPEN;
                 var event = { type: 'open' };
-                if (self._onopen) { try { self._onopen(event); } catch (e) {} }
+                if (self._onopen) hand(self._onopen, self, event);
                 self._dispatch(event);
             }
         }).catch(function(err) {
@@ -65,7 +73,7 @@
                 reason: err.message || '',
                 wasClean: false
             };
-            if (self._onclose) { try { self._onclose(closeEvent); } catch (e) {} }
+            if (self._onclose) hand(self._onclose, self, closeEvent);
             self._dispatch(closeEvent);
         });
 
@@ -84,6 +92,10 @@
     WebSocket.prototype.CLOSED = CLOSED;
 
     Object.defineProperties(WebSocket.prototype, {
+        /** Bytes sent that the network has not taken yet. */
+        bufferedAmount: {
+            get: function() { return globalThis.__brokit_ws_buffered(this._id); }
+        },
         onopen: {
             get: function() { return this._onopen; },
             set: function(fn) { this._onopen = typeof fn === 'function' ? fn : null; }
@@ -120,7 +132,7 @@
         var list = this._listeners[event.type];
         if (list) {
             for (var i = 0; i < list.length; i++) {
-                try { list[i].call(this, event); } catch (e) {}
+                hand(list[i], this, event);
             }
         }
     };
@@ -176,7 +188,7 @@
             event.error.name = name;
             if (code) event.error.code = code;
         }
-        if (this._onerror) { try { this._onerror(event); } catch (e) {} }
+        if (this._onerror) hand(this._onerror, this, event);
         this._dispatch(event);
     };
 
@@ -202,7 +214,7 @@
                     }
                 }
                 var event = { type: 'message', data: msgData };
-                if (this._onmessage) { try { this._onmessage(event); } catch (e) {} }
+                if (this._onmessage) hand(this._onmessage, this, event);
                 this._dispatch(event);
             } else if (msg.type === 'error') {
                 this._handleError(msg.data, msg.name, msg.code);
@@ -215,7 +227,7 @@
                     reason: msg.reason || '',
                     wasClean: (msg.code === 1000 || msg.code === 1005)
                 };
-                if (this._onclose) { try { this._onclose(closeEvent); } catch (e) {} }
+                if (this._onclose) hand(this._onclose, this, closeEvent);
                 this._dispatch(closeEvent);
                 return;
             }
