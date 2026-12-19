@@ -142,7 +142,7 @@ bool waitForNetEvents(double timeoutMs)
             addFd(fd, rfds, hasRead);
             if (writes) addFd(fd, wfds, hasWrite);
         }))
-        timeoutMs = std::min(timeoutMs, 2.0);
+        timeoutMs = (std::min)(timeoutMs, 2.0);
 
     if (!hasRead && !hasWrite && !hasExcept) return false;
 
