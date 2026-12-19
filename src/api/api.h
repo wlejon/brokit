@@ -147,6 +147,11 @@ void installStructuredClone();
 void installBlob();
 void installURLObject();
 void installProcess();
+/// What process.exit(code) does on the calling thread, in place of ending the
+/// process: a worker's thread ends its own realm. An empty function is the
+/// default again. The hook runs on that thread, inside the call; a script it
+/// does not stop goes on after it.
+void setProcessExitHook(std::function<void(int)> hook);
 void installOS();
 void installPath();
 void installReadableStream();

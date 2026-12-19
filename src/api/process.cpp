@@ -204,9 +204,17 @@ Value js_process_kill(Value, std::span<const Value> a) {
 #endif
 }
 
+thread_local std::function<void(int)> t_exitHook;
+
 Value js_process_exit(Value, std::span<const Value> a) {
     int code = 0;
     if (!a.empty()) code = i32At(a, 0);
+    if (t_exitHook) {
+        // A copy: the hook may take itself away.
+        const auto hook = t_exitHook;
+        hook(code);
+        return ev::undefined();
+    }
     exit(code);
     return ev::undefined();
 }
@@ -367,6 +375,8 @@ bool envOverlayForChild(std::vector<std::pair<std::string, std::string>>& out) {
         if (v) out.emplace_back(k, *v);
     return true;
 }
+
+void setProcessExitHook(std::function<void(int)> hook) { t_exitHook = std::move(hook); }
 
 void installProcess() {
     ObjectBuilder process;
