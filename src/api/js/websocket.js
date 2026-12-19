@@ -38,7 +38,6 @@
         this._onerror = null;
         this._listeners = {};
         this._id = -1;
-        this._pollTimer = null;
 
         // Normalize protocols
         var protoStr = '';
@@ -64,9 +63,15 @@
                 self._dispatch(event);
             }
         }).catch(function(err) {
+            // The native side tells of the failure too, as an error and a
+            // close for _drainEvents: whichever comes first is the one the
+            // page hears. (A page that connects again on 'close' would
+            // otherwise have twice the sockets after every failed try.)
+            if (self.readyState === CLOSED) return;
+            self.readyState = CLOSED;
+            self._id = -1;
             self._handleError(err.message || 'Connection failed',
                               err.name === 'PermissionRevoked' ? err.name : undefined, err.code);
-            self.readyState = CLOSED;
             var closeEvent = {
                 type: 'close',
                 code: 1006,
