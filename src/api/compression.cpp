@@ -232,12 +232,14 @@ static bronze::Value codecPush(bronze::Value thisVal, std::span<const bronze::Va
         if (st->format == Format::Gzip && !st->headerDone) {
             constexpr size_t kMaxGzipHeaderBytes = 1024u * 1024u;
             if (inLen > 0 && inPtr != nullptr) {
-                if (inLen > kMaxGzipHeaderBytes || st->hdr.size() > kMaxGzipHeaderBytes - inLen)
-                    return ev::throwTypeError("gzip header too large");
                 st->hdr.insert(st->hdr.end(), inPtr, inPtr + inLen);
             }
             size_t hdrSize = parseGzipHeader(st->hdr.data(), st->hdr.size());
             if (hdrSize == 0) {
+                // (The limit is on a header that has not ended, not on how
+                // much data comes with it in one chunk.)
+                if (st->hdr.size() > kMaxGzipHeaderBytes)
+                    return ev::throwTypeError("gzip header too large");
                 if (st->hdr.size() >= 2 && (st->hdr[0] != 0x1f || st->hdr[1] != 0x8b))
                     return ev::throwTypeError("not a gzip stream (bad magic)");
                 if (st->hdr.size() >= 3 && st->hdr[2] != 8)

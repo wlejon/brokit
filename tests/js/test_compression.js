@@ -236,6 +236,15 @@ var done = {};
         assert(e instanceof TypeError, 'bad gzip crc rejects with TypeError (got ' + e + ')');
     }
 
+    // ── A gzip of more than a megabyte, given whole in one chunk ─────────
+    var noise = new Uint8Array(1500000), seed = 1;
+    for (var ni = 0; ni < noise.length; ni++) { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; noise[ni] = seed; }
+    var noisePacked = await runThrough(new CompressionStream('gzip'), [noise]);
+    assert(noisePacked.bytes.length > 1024 * 1024, 'it stays over a megabyte');
+    var noiseBack = await runThrough(new DecompressionStream('gzip'), [noisePacked.bytes]);
+    assertEqual(noiseBack.bytes.length, noise.length, 'gzip: a chunk over a megabyte round-trips');
+    assert(noiseBack.bytes[1234567] === noise[1234567], 'gzip: and is the same');
+
     // ── Abandoned mid-write stream (teardown safety; leak-checked builds) ─
     {
         var abandoned = new CompressionStream('gzip');
