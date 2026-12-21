@@ -12,8 +12,7 @@ labels: bug
 **What it should do** (what Node, Deno or a browser does with the same
 script, and the spec section if you know it):
 
-**What brokit did instead** (the output, the exception, a crash, or the
-failing `ctest --output-on-failure` output — paste it):
+**What brokit did instead** (paste the output, exception, crash, or failing `ctest --output-on-failure` output):
 
 ```
 ```

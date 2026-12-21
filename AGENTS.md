@@ -1,4 +1,4 @@
-# AGENTS.md — brokit
+# AGENTS.md: brokit
 
 ## Role & Boundaries
 
@@ -40,16 +40,16 @@ ctest --test-dir build -C Release --output-on-failure -LE gcstress
 | `BROKIT_USE_MBEDTLS` | `OFF` | Uses `third_party/mbedtls/` instead of platform TLS for `libcurl` |
 | `brokit` | `INTERFACE` | Aggregates `brokit_runtime` + `brokit_api` |
 | `brokit_runtime` | Static lib | `Runtime`: Bronze AOT compiler wrapper, module loader, microtask pump |
-| `brokit_api` | Static lib | C++ native bindings + 35 AOT JS polyfills compiled via `bronze_compile_js` |
-| `brokit_test` | Executable | Runs `tests/js/test_*.js` (72 offline suites × 2 registered in CTest) |
+| `brokit_api` | Static lib | C++ native bindings + 37 AOT JS polyfills compiled via `bronze_compile_js` |
+| `brokit_test` | Executable | Runs `tests/js/test_*.js` (75 offline suites × 2 registered in CTest) |
 
 ## Repository Layout
 
 ```
 src/runtime/       Runtime class (Bronze AOT compilation, module loading, job pump)
 src/api/           C++ API implementations, host binding helpers, access_policy.{h,cpp}, brokit.globals
-src/api/js/        35 JS polyfills compiled AOT into object files via bronze_compile_js
-tests/             C++ harness (main.cpp) and tests/js/ (74 JS test suites)
+src/api/js/        37 JS polyfills compiled AOT into object files via bronze_compile_js
+tests/             C++ harness (main.cpp) and tests/js/ (77 JS test suites)
 third_party/       Vendored sqlite, miniz, llhttp; libcurl fetched via bro_dependency() (pinned commit)
 docs/              apis.md (complete Web, bro.image, and Node.js API catalog)
 ```
@@ -59,6 +59,6 @@ docs/              apis.md (complete Web, bro.image, and Node.js API catalog)
 - **GC safety (`ev::Persistent`)**: never hold raw `bronze::Value` locals across any call that can allocate on the Bronze heap; root them in `ev::Persistent` and copy typed-array bytes before allocating. Every CTest suite runs a `_gcstress` twin (`BRONZE_GC_STRESS=1;BRONZE_GC_POISON=1`) to enforce this.
 - **Access policy gate (`src/api/access_policy.h`)**: every native entry point that touches the filesystem, spawns a process, or opens a network socket must consult the access gate on the calling JS thread before performing I/O and register long-lived handles with `holdGatedAccess()`.
 - **TLS backends**: `libcurl` builds with Schannel on Windows and OpenSSL on Linux and macOS (plus `USE_APPLE_SECTRUST` on macOS), or mbedTLS when `BROKIT_USE_MBEDTLS` is enabled.
-- **Install ordering**: `installRequire()` must run last in `installAll()` after all built-in modules are registered; `installBuffer()` depends on `installEncoding()` and `installBase64()`.
+- **Install ordering**: `installRequire()` must run last in `installAll()` after all built-in modules are registered; `installBuffer()` depends on `installEncoding()` and `installBase64()`; `installCryptoHash()` depends on `installBuffer()` and `installSubtleCrypto()`; `installDownload()` depends on `installTimers()`.
 - **File size limit**: keep every source file strictly under 1,000 lines; decompose growing modules.
 - **Ecosystem workflow**: edit sibling repos (`bronze`, `brass`, `broimage`, `bromath`) in `../<name>`, never under `_deps/<name>-src/`. Sibling dependencies resolve via `cmake/bro_deps.cmake` tracking `main` (third-party `libcurl` stays pinned).

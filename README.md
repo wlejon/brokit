@@ -33,14 +33,14 @@ rt.executePendingJobs();
 
 ## Highlights
 
-- **Web Platform**: `fetch`, `ReadableStream`/`WritableStream`/`TransformStream`, `WebSocket`, `EventSource`, `crypto.subtle` (including `PBKDF2`/`HKDF`), `TextEncoder`/`TextDecoder` (UTF-8 + UTF-16LE/BE & Windows-1252/Latin-1), `URL`/`URLSearchParams`, `IndexedDB` (SQLite), `localStorage`, `CompressionStream`, `EventTarget`, `MessageChannel`, `structuredClone`, and more.
-- **System (Node.js-style)**: `fs` (sync/async, fd & `FileHandle` APIs), native `fs.watch` (`ReadDirectoryChangesW`/`inotify`/`FSEvents`), `child_process` (sync + async `spawn`), `http` (`node:http` over vendored `llhttp`), `sqlite` (`node:sqlite`), `net`/`dgram`, `WebSocketServer`, `path`, `os`, `process`, `events`/`util`/`Buffer`, and `require` (with `node:` prefix plus `.js`/`.ts`/`.json` files).
+- **Web Platform**: `fetch`, `ReadableStream`/`WritableStream`/`TransformStream`, `WebSocket`, `EventSource`, `crypto.subtle` (including `PBKDF2`/`HKDF`), `TextEncoder`/`TextDecoder` (UTF-8, UTF-16LE/BE, Windows-1252/Latin-1), `URL`/`URLSearchParams`, `IndexedDB` (SQLite, with indexes/cursors/key ranges), `localStorage`/`sessionStorage`, `CompressionStream`, `EventTarget`, `MessageChannel`, `structuredClone`, `Blob`/`File`/`FileReader`, `FormData`, `XMLHttpRequest`.
+- **System (Node.js-style)**: `fs` (sync/async, fd & `FileHandle`), native `fs.watch` (`ReadDirectoryChangesW`/`inotify`/`FSEvents`), `child_process` (sync + async `spawn`), `http` (`node:http` over vendored `llhttp`), `sqlite` (`node:sqlite`), `crypto` (`node:crypto` incremental hashing/HMAC), `download` (resumable native HTTP/HTTPS file downloads with SHA-256 verification), `net`/`dgram`, `WebSocketServer`, `path`, `os`, `process`, `events`/`util`/`Buffer`, and `require` (`node:` prefix plus `.js`/`.ts`/`.json` files).
 - **Procedural images (`bro.image`)**: typed-array image kernels (`reduce`, `map`, `combine`, `lookup`, `stencil`, `resample`, `gradient`, `alloc`) backed by `broimage` (gated by `BROKIT_ENABLE_IMAGE`, default `ON`).
-- **AOT-compiled & modular**: every API is independently installable; JS polyfills (`src/api/js/`) compile ahead of time into native object files via `bronze_compile_js`, with static CRT on Windows.
+- **AOT-compiled & modular**: every API is independently installable; JS polyfills (`src/api/js/`) compile ahead of time into native object files via `bronze_compile_js`. Standalone Windows builds use the static CRT.
 
 ## Building & Testing
 
-Requires CMake 3.24+, a C++20 compiler, and OpenSSL on Linux/macOS (Homebrew OpenSSL is auto-detected on macOS). Dependencies resolve from existing targets, sibling checkouts (`../bronze`, `../broimage`, …), or are fetched at configure time (`-DFETCHCONTENT_SOURCE_DIR_<NAME>=<path>` overrides any path).
+Requires CMake 3.24+, a C++20 compiler, and OpenSSL on Linux/macOS (Homebrew OpenSSL is auto-detected on macOS). Dependencies resolve from existing targets, sibling checkouts (`../bronze`, `../broimage`, `../bromath`), or are fetched at configure time (`-DFETCHCONTENT_SOURCE_DIR_<NAME>=<path>` overrides any path).
 
 ```bash
 git clone https://github.com/wlejon/brokit.git
