@@ -66,7 +66,7 @@
 
     function wrapBuffer(u8) {
         var B = globalThis.Buffer;
-        if (typeof B === 'function' && B._wrap) return B._wrap(u8);
+        if (typeof B === 'function' && B.from) return B.from(u8.buffer, u8.byteOffset, u8.byteLength);   // the same bytes
         return u8;
     }
 
@@ -76,12 +76,26 @@
 
     // ── Sync API ──────────────────────────────────────────────────────────────
 
-    function readFileSync(path, encoding) {
-        return globalThis.__brokit_fs_readFileSync(path, encoding);
+    // A read's options and what to make of what it gives, as Node does: a
+    // Buffer with no encoding, text in the one named. The native side reads
+    // UTF-8 text itself; for any other it gives the bytes, decoded here.
+    function reading(options) {
+        var enc = encodingOf(options);
+        if (!enc) return { ask: options, make: wrapBuffer };
+        if (/^utf-?8$/i.test(enc)) return { ask: options, make: function(text) { return text; } };
+        var B = globalThis.Buffer;
+        if (typeof B === 'function' && !B.isEncoding(enc)) throw new TypeError('Unknown encoding: ' + enc);
+        var slice = typeof options === 'object' ? { offset: options.offset, length: options.length } : undefined;
+        return { ask: slice, make: function(u8) { return decodeBytes(u8, enc); } };
+    }
+
+    function readFileSync(path, options) {
+        var how = reading(options);
+        return how.make(globalThis.__brokit_fs_readFileSync(path, how.ask));
     }
 
     function readFileSliceSync(path, offset, length) {
-        return globalThis.__brokit_fs_readFileSliceSync(path, offset, length);
+        return wrapBuffer(globalThis.__brokit_fs_readFileSliceSync(path, offset, length));
     }
 
     function writeFileSync(path, data, encoding) {
@@ -135,7 +149,7 @@
 
     function decodeBytes(u8, encoding) {
         var B = globalThis.Buffer;
-        if (typeof B === 'function' && B._wrap) return B._wrap(u8).toString(encoding);
+        if (typeof B === 'function' && B.from) return B.from(u8.buffer, u8.byteOffset, u8.byteLength).toString(encoding);
         return new TextDecoder(encoding || 'utf-8').decode(u8);
     }
 
@@ -521,7 +535,7 @@
     var promises = {
         open:       openFileHandle,
         readFile:   function(path, options) {
-            try { return run('readFile', path, options); } catch (err) { return Promise.reject(err); }
+            try { var how = reading(options); return run('readFile', path, how.ask).then(how.make); } catch (err) { return Promise.reject(err); }
         },
         writeFile:  function(path, data) { return run('writeFile', path, bytesOf(data)); },
         appendFile: function(path, data) { return run('appendFile', path, bytesOf(data)); },

@@ -30,8 +30,19 @@ assertEqual(content, 'Hello, brokit!', 'readFileSync utf8');
 var content2 = fs.readFileSync(testFile, { encoding: 'utf-8' });
 assertEqual(content2, 'Hello, brokit!', 'readFileSync encoding option object');
 
-// readFileSync without encoding returns Uint8Array
+// readFileSync without encoding returns a Buffer
 var buf = fs.readFileSync(testFile);
+assert(Buffer.isBuffer(buf), 'readFileSync no encoding returns a Buffer');
+assertEqual(buf.toString(), 'Hello, brokit!', 'which reads as text');
+assertEqual(buf.readUInt16BE(0), 0x4865, 'and as numbers');
+assert(Buffer.isBuffer(fs.readFileSliceSync(testFile, 0, 4)), 'so does a slice');
+
+// and in each encoding it is asked for
+assertEqual(fs.readFileSync(testFile, 'hex').slice(0, 10), '48656c6c6f', 'hex');
+assertEqual(fs.readFileSync(testFile, { encoding: 'base64', length: 3 }), 'SGVs', 'base64 of a slice');
+var unknown = null;
+try { fs.readFileSync(testFile, 'utf9'); } catch (e) { unknown = e; }
+assert(unknown instanceof TypeError && /utf9/.test(unknown.message), 'an encoding there is none of throws');
 assert(buf instanceof Uint8Array, 'readFileSync no encoding returns Uint8Array');
 assert(buf.length > 0, 'readFileSync buffer has content');
 

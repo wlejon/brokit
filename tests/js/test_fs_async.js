@@ -68,7 +68,7 @@ globalThis.__test_onDone = function() {
     assertEqual(log.join(','),
         'mkdir,writeFile,appendFile,writeBytes,readFile,readSlice,readSliceText,readSliceOob,readdir,stat,lstat,copyFile,readCopy,rename,realpath,access,rmForce,unlink,rm',
         'every step ran, in order');
-    assert(bytes instanceof Uint8Array && bytes.length === 4 && bytes[3] === 250, 'readFile without an encoding answers bytes');
+    assert(Buffer.isBuffer(bytes) && bytes.length === 4 && bytes[3] === 250, 'readFile without an encoding answers bytes');
     assert(sliceBytes instanceof Uint8Array && sliceBytes.length === 2 && sliceBytes[0] === 2 && sliceBytes[1] === 3, 'fs.promises.readFile slice bytes');
     assertEqual(sliceText, 'world', 'fs.promises.readFile slice text');
     assert(sliceOob instanceof Uint8Array && sliceOob.length === 0, 'fs.promises.readFile out-of-bounds offset answers empty Uint8Array');

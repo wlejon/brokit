@@ -220,6 +220,11 @@
         return createBuffer(b);
     };
 
+    Buffer.isEncoding = function(enc) {
+        if (typeof enc !== 'string' || !enc) return false;
+        try { normEnc(enc); return true; } catch (e) { return false; }
+    };
+
     Buffer.alloc = function(size, fill) {
         size = size | 0;
         var b = createBuffer(new Uint8Array(size));
