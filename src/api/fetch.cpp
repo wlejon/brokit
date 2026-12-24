@@ -3,6 +3,7 @@
 #include "api/arg_reader.h"
 #include "api/fetch_internal.h"
 #include "api/object_builder.h"
+#include "embed/embed_unread_options.h"
 
 #include <filesystem>
 #include <string>
@@ -555,6 +556,8 @@ static bronze::Value js_fetch(bronze::Value, std::span<const bronze::Value> args
     }
 
     if (!isHttpUrl(url)) {
+        // A method, headers and body say nothing to a file or a blob, as on the web.
+        if (args.size() >= 2) ev::noteOptionsTaken(args[1]);
         bronze::Value response;
         if (isDataUrl(url)) {
             response = buildDataUrlResponse(url);
