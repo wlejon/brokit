@@ -139,16 +139,6 @@ inline bool bufferBytes(Value v, const uint8_t** outData, size_t* outLen) {
         *outLen = buf.byteLength;
         return true;
     }
-    if (ev::isObject(v)) {
-        Value inner = ev::getProperty(v, "_u8");
-        if (ev::isObject(inner)) {
-            if (auto info = ev::typedArrayInfo(inner)) {
-                *outData = info.data;
-                *outLen = info.byteLength;
-                return true;
-            }
-        }
-    }
     return false;
 }
 

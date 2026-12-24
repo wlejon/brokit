@@ -19,6 +19,26 @@ var b64 = Buffer.from('héllo').toString('base64');
 assertEqual(Buffer.from(b64, 'base64').toString('utf8'), 'héllo', 'Buffer base64 round-trip (multibyte)');
 assert(Buffer.from('x') instanceof Uint8Array, 'Buffer instanceof Uint8Array');
 
+// A Buffer is a real Uint8Array: numbers of every kind, offsets heeded, values that do not fit refused.
+var nb = Buffer.alloc(16);
+assert(nb instanceof Buffer && nb instanceof Uint8Array && ArrayBuffer.isView(nb), 'a Buffer is a Uint8Array');
+assert(!(new Uint8Array(1) instanceof Buffer) && !Buffer.isBuffer(new Uint8Array(1)), 'a Uint8Array is no Buffer');
+assert(!([] instanceof Uint8Array) && !(new Int8Array(1) instanceof Uint8Array), 'instanceof Uint8Array is its own');
+assertEqual(nb.writeInt16LE(-2, 0), 2, 'writeInt16LE returns the next offset');
+assertEqual([nb[0], nb[1], nb.readInt16LE(0), nb.readUInt16LE(0), nb.readUint16BE(0)].join(), '254,255,-2,65534,65279', 'signed and unsigned 16');
+nb.writeInt32BE(-5, 4); assertEqual(nb.readInt32BE(4) + ',' + nb.readUInt32BE(4), '-5,4294967291', 'signed and unsigned 32');
+nb.writeDoubleLE(Math.PI, 8); assertEqual(nb.readDoubleLE(8), Math.PI, 'a double');
+nb.writeFloatBE(0.5, 0); assertEqual(nb.readFloatBE(0), 0.5, 'a float');
+nb.writeBigInt64LE(BigInt(-7), 0); assertEqual(String(nb.readBigInt64LE(0)), '-7', 'a big one');
+[[function () { nb.writeInt16LE(40000, 0); }, 'too large'], [function () { nb.writeUInt8(-1, 0); }, 'below 0'], [function () { nb.readInt32LE(13); }, 'past the end']].forEach(function (c) {
+    var code = ''; try { c[0](); } catch (e) { code = e.code; } assertEqual(code, 'ERR_OUT_OF_RANGE', 'refused: ' + c[1]);
+});
+assertEqual(Buffer.alloc(6).fill('ab', 1, 4).toString('hex'), '006162610000', 'fill heeds its ends');
+assertEqual(Buffer.from('abcabc').indexOf('bc', 2) + ',' + Buffer.from('abcabc').indexOf(97, -3), '4,3', 'indexOf heeds where to begin');
+var part = Buffer.from('hello').subarray(1, 3); part[0] = 69;
+assert(part instanceof Buffer && part.toString() === 'El' && Buffer.concat([part, part]).toString() === 'ElEl', 'a part is a Buffer over the same bytes');
+assertEqual(Array.from(Buffer.from([1, 2, 3]).map(function (x) { return x * 2; })).join(), '2,4,6', 'map');
+
 // --- events: EventEmitter global + module, on/emit -------------------------
 var EE = require('events').EventEmitter;
 assert(typeof EE === 'function', "require('events').EventEmitter is a ctor");

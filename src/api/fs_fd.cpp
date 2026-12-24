@@ -49,16 +49,6 @@ OpenFile* lookupFd(int fd)
     return it == g_fds.end() ? nullptr : it->second.get();
 }
 
-std::optional<bronze::embed::TypedArrayInfo> getBufferOrTypedArrayInfo(bronze::Value val)
-{
-    if (auto info = ev::typedArrayInfo(val)) return info;
-    if (ev::isObject(val)) {
-        bronze::Value u8 = ev::getProperty(val, "_u8");
-        if (auto info = ev::typedArrayInfo(u8)) return info;
-    }
-    return std::nullopt;
-}
-
 // [offset, offset + length) inside a buffer of byteLength bytes, checked
 // without forming offset + length (two script-sized int64s can overflow it
 // back into range).
@@ -401,11 +391,11 @@ static bronze::Value js_readSync(bronze::Value, std::span<const bronze::Value> a
     if (a.size() < 2) return ev::throwTypeError("readSync: fd and buffer required");
 
     int32_t fd = i32At(a, 0);
-    auto info = getBufferOrTypedArrayInfo(a[1]);
+    auto info = ev::typedArrayInfo(a[1]);
     if (!info) return ev::throwTypeError("readSync: buffer must be a typed array");
 
-    uint8_t* base = info->data;
-    size_t byteLength = info->byteLength;
+    uint8_t* base = info.data;
+    size_t byteLength = info.byteLength;
 
     int64_t offset = 0, length = static_cast<int64_t>(byteLength);
     if (a.size() >= 3 && !ev::isUndefined(a[2]) && !ev::isNull(a[2])) {
@@ -425,10 +415,10 @@ static bronze::Value js_readSync(bronze::Value, std::span<const bronze::Value> a
         if (position >= 0) seek = true;
     }
 
-    info = getBufferOrTypedArrayInfo(a[1]);
-    if (!info || !windowFits(offset, length, info->byteLength))
+    info = ev::typedArrayInfo(a[1]);
+    if (!info || !windowFits(offset, length, info.byteLength))
         return ev::throwRangeError("readSync: buffer changed size during the call");
-    base = info->data;
+    base = info.data;
 
     std::lock_guard<std::mutex> lock(g_fdMutex);
     OpenFile* file = lookupFd(fd);
@@ -462,11 +452,11 @@ static bronze::Value js_writeSync(bronze::Value, std::span<const bronze::Value> 
     if (a.size() < 2) return ev::throwTypeError("writeSync: fd and buffer required");
 
     int32_t fd = i32At(a, 0);
-    auto info = getBufferOrTypedArrayInfo(a[1]);
+    auto info = ev::typedArrayInfo(a[1]);
     if (!info) return ev::throwTypeError("writeSync: buffer must be a typed array");
 
-    uint8_t* base = info->data;
-    size_t byteLength = info->byteLength;
+    uint8_t* base = info.data;
+    size_t byteLength = info.byteLength;
 
     int64_t offset = 0, length = static_cast<int64_t>(byteLength);
     if (a.size() >= 3 && !ev::isUndefined(a[2]) && !ev::isNull(a[2])) {
@@ -486,10 +476,10 @@ static bronze::Value js_writeSync(bronze::Value, std::span<const bronze::Value> 
         if (position >= 0) seek = true;
     }
 
-    info = getBufferOrTypedArrayInfo(a[1]);
-    if (!info || !windowFits(offset, length, info->byteLength))
+    info = ev::typedArrayInfo(a[1]);
+    if (!info || !windowFits(offset, length, info.byteLength))
         return ev::throwRangeError("writeSync: buffer changed size during the call");
-    base = info->data;
+    base = info.data;
 
     std::lock_guard<std::mutex> lock(g_fdMutex);
     OpenFile* file = lookupFd(fd);

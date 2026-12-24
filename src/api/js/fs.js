@@ -71,7 +71,7 @@
     }
 
     function isBufferLike(v) {
-        return Boolean(v && (v._isBuffer || v._u8 || ArrayBuffer.isView(v)));
+        return Boolean(v && ArrayBuffer.isView(v));
     }
 
     // ── Sync API ──────────────────────────────────────────────────────────────
@@ -85,12 +85,10 @@
     }
 
     function writeFileSync(path, data, encoding) {
-        if (data && data._u8) data = data._u8;
         return globalThis.__brokit_fs_writeFileSync(path, data, encoding);
     }
 
     function appendFileSync(path, data, encoding) {
-        if (data && data._u8) data = data._u8;
         return globalThis.__brokit_fs_appendFileSync(path, data, encoding);
     }
 
@@ -129,7 +127,7 @@
     // Buffer's encoders where Buffer is installed.
     function stringBytes(str, encoding) {
         var B = globalThis.Buffer;
-        if (typeof B === 'function' && B.from) return B.from(str, encoding || 'utf8')._u8;
+        if (typeof B === 'function' && B.from) return B.from(str, encoding || 'utf8');
         var enc = encoding ? String(encoding).toLowerCase() : 'utf8';
         if (enc !== 'utf8' && enc !== 'utf-8') throw new TypeError('Unknown encoding: ' + encoding);
         return new TextEncoder().encode(str);
@@ -315,7 +313,7 @@
     }
 
     function bytesOf(data) {
-        return data && data._u8 ? data._u8 : data;
+        return data;
     }
 
     function makeEbadf(syscall) {

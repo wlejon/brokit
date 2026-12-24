@@ -104,25 +104,22 @@ static ReaderData* getReaderData(Value v) {
     return static_cast<ReaderData*>(g_fileReaderClass.unwrap(v));
 }
 
-void appendPart(std::vector<uint8_t>& out, Value partIn) {
-    if (BlobData* b = getBlobData(partIn)) {
+void appendPart(std::vector<uint8_t>& out, Value part) {
+    if (BlobData* b = getBlobData(part)) {
         ensureLoaded(b);
         out.insert(out.end(), b->bytes.begin(), b->bytes.end());
         return;
     }
-    // Rooted: bufferBytes reads `_u8` off an object part, which allocates,
-    // and the string conversion below still needs the part.
-    ev::Persistent part(partIn);
     const uint8_t* data = nullptr;
     size_t len = 0;
-    if (bufferBytes(part.get(), &data, &len)) {
+    if (bufferBytes(part, &data, &len)) {
         if (len > 0 && data) {
             out.insert(out.end(), data, data + len);
         }
         return;
     }
-    if (ev::isUndefined(part.get()) || ev::isNull(part.get())) return;
-    std::string s = ev::toUtf8(part.get());
+    if (ev::isUndefined(part) || ev::isNull(part)) return;
+    std::string s = ev::toUtf8(part);
     out.insert(out.end(), s.begin(), s.end());
 }
 

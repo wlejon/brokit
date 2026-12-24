@@ -213,13 +213,6 @@ bool valueToBytes(bronze::Value v, std::vector<uint8_t>& out)
         out.assign(info.data, info.data + info.byteLength);
         return true;
     }
-    if (ev::isObject(v)) {
-        auto u8 = ev::getProperty(v, "_u8");
-        if (auto info = ev::typedArrayInfo(u8)) {
-            out.assign(info.data, info.data + info.byteLength);
-            return true;
-        }
-    }
     return false;
 }
 

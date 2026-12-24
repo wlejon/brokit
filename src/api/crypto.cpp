@@ -44,13 +44,7 @@ static bool fillRandom(uint8_t* buf, size_t len)
 static uint64_t getRandomValuesDirect(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv)
 {
     if (argc == 0) return ev::throwTypeError("crypto.getRandomValues: expected TypedArray").rawBits();
-    // Root arg0 across potential "_u8" property read.
-    ev::Persistent arg0(Value::fromRawBits(argv[0]));
-    bronze::Value arg = arg0.get();
-    if (!ev::typedArrayInfo(arg) && ev::isObject(arg)) {
-        bronze::Value u8 = ev::getProperty(arg, "_u8");
-        arg = ev::isObject(u8) ? u8 : arg0.get();
-    }
+    bronze::Value arg = Value::fromRawBits(argv[0]);
     auto info = ev::typedArrayInfo(arg);
     if (!info) return ev::throwTypeError("crypto.getRandomValues: expected TypedArray").rawBits();
     // WebCrypto: only integer arrays (TypeMismatchError), at most 65536 bytes
@@ -69,7 +63,7 @@ static uint64_t getRandomValuesDirect(uint64_t, uint64_t, uint32_t argc, const u
         return ev::throwTypeError("crypto.getRandomValues: OS RNG failed").rawBits();
     }
 
-    return arg0.get().rawBits();
+    return arg.rawBits();
 }
 
 static uint64_t randomUUIDDirect(uint64_t, uint64_t, uint32_t, const uint64_t*)

@@ -170,43 +170,9 @@
         }
     }
 
+    // A Buffer is a Uint8Array with these methods in front of its own.
     function createBuffer(u8) {
-        var proxy = new Proxy(u8, {
-            get: function(target, prop) {
-                if (prop === '_isBuffer') return true;
-                if (prop === '_u8') return target;
-                if (typeof prop === 'string' && prop in bufferPrototype) {
-                    var val = bufferPrototype[prop];
-                    if (typeof val === 'function') {
-                        return function() {
-                            return val.apply(proxy, arguments);
-                        };
-                    }
-                    return val;
-                }
-                var res = target[prop];
-                if (typeof res === 'function') {
-                    return function() {
-                        var args = [];
-                        for (var i = 0; i < arguments.length; i++) {
-                            var a = arguments[i];
-                            args.push((a && a._u8) ? a._u8 : a);
-                        }
-                        var ret = res.apply(target, args);
-                        if (ret instanceof Uint8Array) {
-                            return createBuffer(ret);
-                        }
-                        return ret;
-                    };
-                }
-                return res;
-            },
-            set: function(target, prop, val) {
-                target[prop] = val;
-                return true;
-            }
-        });
-        return proxy;
+        return Object.setPrototypeOf(u8, bufferPrototype);
     }
 
     function Buffer(arg, encodingOrOffset, length) {
@@ -268,7 +234,7 @@
     };
 
     Buffer.isBuffer = function(x) {
-        return Boolean(x && x._isBuffer);
+        return x instanceof Buffer;
     };
 
     Buffer.byteLength = function(string, encoding) {
@@ -307,20 +273,6 @@
         return 0;
     };
 
-    Buffer[Symbol.hasInstance] = function(inst) {
-        return Boolean(inst && inst._isBuffer);
-    };
-
-    try {
-        Object.defineProperty(Uint8Array, Symbol.hasInstance, {
-            value: function(inst) {
-                return Boolean(inst && (inst._isBuffer || Object.prototype.toString.call(inst) === '[object Uint8Array]'));
-            },
-            writable: true,
-            configurable: true
-        });
-    } catch(e) {}
-
     function checkOffset(offset, ext, length) {
         if (offset === undefined) return 0;
         if (typeof offset !== 'number' || !Number.isFinite(offset) ||
@@ -332,8 +284,20 @@
         return offset;
     }
 
-    var bufferPrototype = {
-        constructor: Buffer,
+    function outside(name, value, least, most) {
+        var err = new RangeError(name + ': ' + value + ' is outside ' + least + ' to ' + most);
+        err.code = 'ERR_OUT_OF_RANGE';
+        return err;
+    }
+
+    // From an index a caller gave (from the end below 0) to one within the buffer.
+    function within(at, length, otherwise) {
+        if (at === undefined) return otherwise;
+        at = Math.trunc(Number(at)) || 0;
+        return at < 0 ? Math.max(length + at, 0) : Math.min(at, length);
+    }
+
+    var methods = {
         toString: function(encoding, start, end) {
             start = start === undefined ? 0 : (start | 0);
             end = end === undefined ? this.length : (end | 0);
@@ -387,97 +351,90 @@
             }
             return n;
         },
-        fill: function(value) {
-            if (typeof value === 'string') {
-                var bytes = strToBytes(value, 'utf8');
-                if (bytes.length === 0) return this;
-                for (var i = 0; i < this.length; i++) this[i] = bytes[i % bytes.length];
+        fill: function(value, offset, end, encoding) {
+            if (typeof offset === 'string') { encoding = offset; offset = undefined; end = undefined; }
+            else if (typeof end === 'string') { encoding = end; end = undefined; }
+            var from = checkOffset(offset, 0, this.length);
+            var to = end === undefined ? this.length : checkOffset(end, 0, this.length);
+            if (typeof value !== 'string' && !(value instanceof Uint8Array)) {
+                Uint8Array.prototype.fill.call(this, value & 0xff, from, to);
                 return this;
             }
-            var v = value & 0xff;
-            for (var j = 0; j < this.length; j++) this[j] = v;
+            var bytes = typeof value === 'string' ? strToBytes(value, encoding) : value;
+            if (bytes.length === 0) bytes = [0];
+            for (var i = from; i < to; i++) this[i] = bytes[(i - from) % bytes.length];
             return this;
         },
-        indexOf: function(value) {
-            if (typeof value === 'number') {
-                for (var k = 0; k < this.length; k++) {
-                    if (this[k] === (value & 0xff)) return k;
-                }
-                return -1;
-            }
-            var needle;
-            if (typeof value === 'string') needle = strToBytes(value, 'utf8');
-            else needle = value;
-            if (needle.length === 0) return 0;
-            for (var i = 0; i + needle.length <= this.length; i++) {
-                var match = true;
-                for (var j = 0; j < needle.length; j++) {
-                    if (this[i + j] !== needle[j]) { match = false; break; }
-                }
-                if (match) return i;
+        indexOf: function(value, byteOffset, encoding) {
+            if (typeof byteOffset === 'string') { encoding = byteOffset; byteOffset = undefined; }
+            var from = within(byteOffset, this.length, 0);
+            if (typeof value === 'number') return Uint8Array.prototype.indexOf.call(this, value & 0xff, from);
+            var needle = typeof value === 'string' ? strToBytes(value, encoding) : value;
+            if (needle.length === 0) return from;
+            for (var i = from; i + needle.length <= this.length; i++) {
+                var j = 0;
+                while (j < needle.length && this[i + j] === needle[j]) j++;
+                if (j === needle.length) return i;
             }
             return -1;
         },
-        readUInt8: function(offset) {
-            offset = checkOffset(offset, 1, this.length);
-            return this[offset];
+        includes: function(value, byteOffset, encoding) {
+            return this.indexOf(value, byteOffset, encoding) !== -1;
         },
-        readUInt16LE: function(offset) {
-            offset = checkOffset(offset, 2, this.length);
-            return this[offset] | (this[offset + 1] << 8);
+        compare: function(other) {
+            return Buffer.compare(this, other);
         },
-        readUInt16BE: function(offset) {
-            offset = checkOffset(offset, 2, this.length);
-            return (this[offset] << 8) | this[offset + 1];
+        toJSON: function() {
+            return { type: 'Buffer', data: Array.from(this) };
         },
-        readUInt32LE: function(offset) {
-            offset = checkOffset(offset, 4, this.length);
-            return (this[offset] |
-                (this[offset + 1] << 8) |
-                (this[offset + 2] << 16) |
-                (this[offset + 3] << 24)) >>> 0;
-        },
-        readUInt32BE: function(offset) {
-            offset = checkOffset(offset, 4, this.length);
-            return ((this[offset] << 24) |
-                (this[offset + 1] << 16) |
-                (this[offset + 2] << 8) |
-                this[offset + 3]) >>> 0;
-        },
-        writeUInt8: function(value, offset) {
-            offset = checkOffset(offset, 1, this.length);
-            this[offset] = value & 0xff;
-            return offset + 1;
-        },
-        writeUInt16LE: function(value, offset) {
-            offset = checkOffset(offset, 2, this.length);
-            this[offset] = value & 0xff;
-            this[offset + 1] = (value >>> 8) & 0xff;
-            return offset + 2;
-        },
-        writeUInt16BE: function(value, offset) {
-            offset = checkOffset(offset, 2, this.length);
-            this[offset] = (value >>> 8) & 0xff;
-            this[offset + 1] = value & 0xff;
-            return offset + 2;
-        },
-        writeUInt32LE: function(value, offset) {
-            offset = checkOffset(offset, 4, this.length);
-            this[offset] = value & 0xff;
-            this[offset + 1] = (value >>> 8) & 0xff;
-            this[offset + 2] = (value >>> 16) & 0xff;
-            this[offset + 3] = (value >>> 24) & 0xff;
-            return offset + 4;
-        },
-        writeUInt32BE: function(value, offset) {
-            offset = checkOffset(offset, 4, this.length);
-            this[offset] = (value >>> 24) & 0xff;
-            this[offset + 1] = (value >>> 16) & 0xff;
-            this[offset + 2] = (value >>> 8) & 0xff;
-            this[offset + 3] = value & 0xff;
-            return offset + 4;
-        }
     };
+
+    // Numbers read and written, as DataView has them: readInt16LE(offset), writeInt16LE(value, offset) and
+    // the rest. A whole number that does not fit throws, as Node's does.
+    var numbers = [['Int', 8], ['Int', 16], ['Int', 32], ['Float', 32], ['Double', 64], ['BigInt', 64]];
+    numbers.forEach(function(kind) {
+        var name = kind[0], bits = kind[1], size = bits / 8, big = name === 'BigInt';
+        var whole = name === 'Int' || big;
+        (whole ? [false, true] : [false]).forEach(function(unsigned) {
+            var view = name === 'Double' ? 'Float64' : name === 'Float' ? 'Float32'
+                : big ? (unsigned ? 'BigUint64' : 'BigInt64') : (unsigned ? 'Uint' : 'Int') + bits;
+            var least, most;
+            if (big) {
+                least = unsigned ? BigInt(0) : -(BigInt(1) << BigInt(63));
+                most = (BigInt(1) << BigInt(unsigned ? 64 : 63)) - BigInt(1);
+            } else if (whole) {
+                least = unsigned ? 0 : -Math.pow(2, bits - 1);
+                most = Math.pow(2, unsigned ? bits : bits - 1) - 1;
+            }
+            (bits === 8 ? [''] : ['LE', 'BE']).forEach(function(order) {
+                var little = order === 'LE';
+                var stem = (big ? 'Big' : '') + (unsigned ? 'UInt' : big ? 'Int' : name) + (whole ? bits : '') + order;
+                var get = DataView.prototype['get' + view], set = DataView.prototype['set' + view];
+                function read(offset) {
+                    offset = checkOffset(offset, size, this.length);
+                    return get.call(new DataView(this.buffer, this.byteOffset, this.length), offset, little);
+                }
+                function write(value, offset) {
+                    offset = checkOffset(offset, size, this.length);
+                    if (!big) value = Number(value);
+                    if (whole && (value < least || value > most)) throw outside('write' + stem, value, least, most);
+                    set.call(new DataView(this.buffer, this.byteOffset, this.length), offset, value, little);
+                    return offset + size;
+                }
+                methods['read' + stem] = read;
+                methods['write' + stem] = write;
+                if (unsigned) {
+                    methods['read' + stem.replace('UInt', 'Uint')] = read;
+                    methods['write' + stem.replace('UInt', 'Uint')] = write;
+                }
+            });
+        });
+    });
+
+    var bufferPrototype = Object.create(Uint8Array.prototype);
+    Object.keys(methods).forEach(function(name) {
+        Object.defineProperty(bufferPrototype, name, { value: methods[name], writable: true, configurable: true });
+    });
     Buffer.prototype = bufferPrototype;
 
     globalThis.Buffer = Buffer;

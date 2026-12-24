@@ -201,16 +201,6 @@ bronze::Value makeU8(std::span<const uint8_t> bytes)
     return v;
 }
 
-std::optional<bronze::embed::TypedArrayInfo> getBufferOrTypedArrayInfo(bronze::Value val)
-{
-    if (auto info = ev::typedArrayInfo(val)) return info;
-    if (ev::isObject(val)) {
-        bronze::Value u8 = ev::getProperty(val, "_u8");
-        if (auto info = ev::typedArrayInfo(u8)) return info;
-    }
-    return std::nullopt;
-}
-
 } // namespace
 
 bronze::Value throwFsError(const char* syscall, const char* path, const std::error_code& ec)
@@ -517,9 +507,9 @@ static bronze::Value js_writeFileSync(bronze::Value, std::span<const bronze::Val
         data = ev::toUtf8(a[1]);
         writePtr = data.data();
         writeLen = data.size();
-    } else if (auto info = getBufferOrTypedArrayInfo(a[1])) {
-        writePtr = reinterpret_cast<const char*>(info->data);
-        writeLen = info->byteLength;
+    } else if (auto info = ev::typedArrayInfo(a[1])) {
+        writePtr = reinterpret_cast<const char*>(info.data);
+        writeLen = info.byteLength;
     } else if (auto infoAb = ev::arrayBufferInfo(a[1])) {
         writePtr = reinterpret_cast<const char*>(infoAb.data);
         writeLen = infoAb.byteLength;
@@ -560,9 +550,9 @@ static bronze::Value js_appendFileSync(bronze::Value, std::span<const bronze::Va
         data = ev::toUtf8(a[1]);
         writePtr = data.data();
         writeLen = data.size();
-    } else if (auto info = getBufferOrTypedArrayInfo(a[1])) {
-        writePtr = reinterpret_cast<const char*>(info->data);
-        writeLen = info->byteLength;
+    } else if (auto info = ev::typedArrayInfo(a[1])) {
+        writePtr = reinterpret_cast<const char*>(info.data);
+        writeLen = info.byteLength;
     } else if (auto infoAb = ev::arrayBufferInfo(a[1])) {
         writePtr = reinterpret_cast<const char*>(infoAb.data);
         writeLen = infoAb.byteLength;

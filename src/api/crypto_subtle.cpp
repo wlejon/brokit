@@ -136,8 +136,8 @@ Value resolvedBytes(const Bytes& bytes)
 // Argument reading
 // ---------------------------------------------------------------------------
 
-// BufferSource: an ArrayBuffer or any ArrayBufferView (typed array, DataView,
-// or brokit's Buffer, which keeps its bytes in `_u8`).
+// BufferSource: an ArrayBuffer or any ArrayBufferView (typed array, Buffer or
+// DataView).
 bool getBytes(Value val, Bytes& out)
 {
     if (auto info = ev::typedArrayInfo(val)) {
@@ -150,11 +150,6 @@ bool getBytes(Value val, Bytes& out)
     }
     if (!ev::isObject(val)) return false;
     ev::Persistent root{val};
-    Value u8 = ev::getProperty(root.get(), "_u8");
-    if (auto info = ev::typedArrayInfo(u8)) {
-        out.assign(info.data, info.data + info.byteLength);
-        return true;
-    }
     // DataView: a window (byteOffset, byteLength) onto `buffer`.
     Value offV = ev::getProperty(root.get(), "byteOffset");
     Value lenV = ev::getProperty(root.get(), "byteLength");

@@ -277,10 +277,6 @@ static bronze::Value js_ws_send(bronze::Value, std::span<const bronze::Value> ar
     std::vector<uint8_t> payload;
     if (binary) {
         bronze::Value dataVal = args[1];
-        if (!ev::typedArrayInfo(args[1]) && !ev::arrayBufferInfo(args[1]) && ev::isObject(args[1])) {
-            bronze::Value u8 = ev::getProperty(args[1], "_u8");
-            dataVal = ev::isObject(u8) ? u8 : args[1];
-        }
         const uint8_t* blobData = nullptr;
         size_t blobLen = 0;
         if (auto info = ev::typedArrayInfo(dataVal)) {

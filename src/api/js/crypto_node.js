@@ -42,7 +42,6 @@
         }
         if (data instanceof ArrayBuffer) return new Uint8Array(data);
         if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-        if (data && data._u8 instanceof Uint8Array) return data._u8;  // a Buffer (a Proxy over its bytes)
         throw codedError('ERR_INVALID_ARG_TYPE',
             'The "' + what + '" argument must be of type string or an instance of Buffer, TypedArray, DataView or ArrayBuffer',
             TypeError);

@@ -130,10 +130,9 @@
 
     function bytesOf(input) {
         if (!input) return null;
-        var raw = (input && input._u8) ? input._u8 : input;
-        if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
-        if (ArrayBuffer.isView(raw)) return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
-        if (typeof raw === 'object' && raw.buffer) return new Uint8Array(raw.buffer, raw.byteOffset || 0, raw.byteLength || raw.length);
+        if (input instanceof ArrayBuffer) return new Uint8Array(input);
+        if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+        if (typeof input === 'object' && input.buffer) return new Uint8Array(input.buffer, input.byteOffset || 0, input.byteLength || input.length);
         return null;
     }
 
