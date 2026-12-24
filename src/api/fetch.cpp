@@ -683,6 +683,7 @@ static bronze::Value js_fetch(bronze::Value, std::span<const bronze::Value> args
             }
         }
 
+        bool sendsBody = false;
         bronze::Value methodVal = ev::getProperty(opt, "method");
         if (ev::isString(methodVal)) {
             std::string method = ev::toUtf8(methodVal);
@@ -691,6 +692,7 @@ static bronze::Value js_fetch(bronze::Value, std::span<const bronze::Value> args
             }
             curl_easy_setopt(req->easy, CURLOPT_CUSTOMREQUEST, method.c_str());
             if (method == "POST" || method == "PUT" || method == "PATCH") {
+                sendsBody = true;
                 curl_easy_setopt(req->easy, CURLOPT_POST, 1L);
             }
         }
@@ -737,10 +739,11 @@ static bronze::Value js_fetch(bronze::Value, std::span<const bronze::Value> args
             curl_easy_setopt(req->easy, CURLOPT_HTTPHEADER, req->requestHeaders);
         }
 
-        if (!req->requestBody.empty()) {
-            curl_easy_setopt(req->easy, CURLOPT_POSTFIELDS, req->requestBody.data());
-            curl_easy_setopt(req->easy, CURLOPT_POSTFIELDSIZE,
-                             static_cast<long>(req->requestBody.size()));
+        // With none, curl would read the body from stdin, and wait there for good.
+        if (sendsBody || !req->requestBody.empty()) {
+            curl_easy_setopt(req->easy, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(req->requestBody.size()));
+            curl_easy_setopt(req->easy, CURLOPT_POSTFIELDS,
+                             req->requestBody.empty() ? "" : reinterpret_cast<const char*>(req->requestBody.data()));
         }
     }
 
