@@ -34,6 +34,65 @@
         } catch (e) {}
     }
 
+    // Platform objects that can be cloned and stored (FileSystemHandle). A
+    // host registers a kind as { name, prototype, is(value), write(value),
+    // read(text) }: write gives the text that names the object, and read makes
+    // an object of that text. IndexedDB, which keeps values as JSON, stores
+    // one as { STORED_KIND: name, data: text } through stringify and parse.
+    var STORED_KIND = '__brokit:platform-object';
+    var platformTypes = [];
+    var storing = false;
+
+    function revivePlatformObjects(value) {
+        if (value === null || typeof value !== 'object') return value;
+        if (typeof value[STORED_KIND] === 'string') {
+            for (var i = 0; i < platformTypes.length; i++) {
+                if (platformTypes[i].name === value[STORED_KIND]) return platformTypes[i].read(String(value.data));
+            }
+            return value;
+        }
+        var keys = Object.keys(value);
+        for (var ki = 0; ki < keys.length; ki++) {
+            var was = value[keys[ki]];
+            var is = revivePlatformObjects(was);
+            if (is !== was) value[keys[ki]] = is;
+        }
+        return value;
+    }
+
+    Object.defineProperty(globalThis, '__brokitPlatformObjects', {
+        configurable: true,
+        value: {
+            register: function(type) {
+                platformTypes.push(type);
+                Object.defineProperty(type.prototype, 'toJSON', {
+                    configurable: true,
+                    writable: true,
+                    value: function toJSON() {
+                        var out = {};
+                        if (storing) {
+                            out[STORED_KIND] = type.name;
+                            out.data = type.write(this);
+                        }
+                        return out;
+                    }
+                });
+            },
+            stringify: function(value) {
+                storing = true;
+                try {
+                    return JSON.stringify(value);
+                } finally {
+                    storing = false;
+                }
+            },
+            parse: function(text) {
+                var value = JSON.parse(text);
+                return String(text).indexOf(STORED_KIND) === -1 ? value : revivePlatformObjects(value);
+            }
+        }
+    });
+
     function seenTarget(seen, src) {
         for (var i = 0; i < seen.length; i++) {
             if (seen[i].src === src) return seen[i].dst;
@@ -179,6 +238,15 @@
             var blobClone = new Blob([value], { type: value.type });
             seen.push({ src: value, dst: blobClone });
             return blobClone;
+        }
+
+        // A platform object some host class registered
+        for (var pi = 0; pi < platformTypes.length; pi++) {
+            if (platformTypes[pi].is(value)) {
+                var platformClone = platformTypes[pi].read(platformTypes[pi].write(value));
+                seen.push({ src: value, dst: platformClone });
+                return platformClone;
+            }
         }
 
         // Plain object

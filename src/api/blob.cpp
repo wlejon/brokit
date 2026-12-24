@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -46,7 +47,13 @@ uint64_t blobSize(const BlobData* b) {
 void ensureLoaded(BlobData* b) {
     if (!b || !b->onDisk) return;
     b->onDisk = false;
+#if defined(_WIN32)
+    // The path is UTF-8, which fopen would read in the ANSI code page.
+    std::FILE* f = _wfopen(
+        std::filesystem::path(std::u8string(b->diskPath.begin(), b->diskPath.end())).c_str(), L"rb");
+#else
     std::FILE* f = std::fopen(b->diskPath.c_str(), "rb");
+#endif
     if (!f) { b->bytes.clear(); return; }
     b->bytes.resize(static_cast<size_t>(b->diskSize));
     size_t got = 0;

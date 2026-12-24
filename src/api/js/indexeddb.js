@@ -1,6 +1,6 @@
 (function() {
     'use strict';
-
+    var stored = globalThis.__brokitPlatformObjects || JSON;  // JSON that keeps platform objects (structuredclone.js)
     // ── IDBKeyRange ──────────────────────────────────────────────────────────
 
     function cmpKeys(a, b) {
@@ -241,7 +241,7 @@
             var matched = undefined;
             for (var i = 0; i < pairs.length; i++) {
                 try {
-                    var obj = JSON.parse(pairs[i][1]);
+                    var obj = stored.parse(pairs[i][1]);
                     if (obj && _matchIndexKey(query, obj[keyPath])) {
                         matched = obj;
                         break;
@@ -268,7 +268,7 @@
             var matchedKey = undefined;
             for (var i = 0; i < pairs.length; i++) {
                 try {
-                    var obj = JSON.parse(pairs[i][1]);
+                    var obj = stored.parse(pairs[i][1]);
                     if (obj && _matchIndexKey(query, obj[keyPath])) {
                         matchedKey = pairs[i][0];
                         break;
@@ -296,7 +296,7 @@
             var results = [];
             for (var i = 0; i < pairs.length && results.length < limit; i++) {
                 try {
-                    var obj = JSON.parse(pairs[i][1]);
+                    var obj = stored.parse(pairs[i][1]);
                     if (obj && _matchIndexKey(query, obj[keyPath])) {
                         results.push(obj);
                     }
@@ -323,7 +323,7 @@
             var keys = [];
             for (var i = 0; i < pairs.length && keys.length < limit; i++) {
                 try {
-                    var obj = JSON.parse(pairs[i][1]);
+                    var obj = stored.parse(pairs[i][1]);
                     if (obj && _matchIndexKey(query, obj[keyPath])) {
                         keys.push(pairs[i][0]);
                     }
@@ -349,7 +349,7 @@
             var count = 0;
             for (var i = 0; i < pairs.length; i++) {
                 try {
-                    var obj = JSON.parse(pairs[i][1]);
+                    var obj = stored.parse(pairs[i][1]);
                     if (obj && _matchIndexKey(query, obj[keyPath])) {
                         count++;
                     }
@@ -378,7 +378,7 @@
             for (var i = 0; i < pairs.length; i++) {
                 var pk = pairs[i][0];
                 var obj = undefined;
-                try { obj = JSON.parse(pairs[i][1]); } catch (e) {}
+                try { obj = stored.parse(pairs[i][1]); } catch (e) {}
                 if (obj && obj[keyPath] !== undefined) {
                     var idxKey = obj[keyPath];
                     if (_matchKey(query, idxKey)) {
@@ -433,7 +433,7 @@
             for (var i = 0; i < pairs.length; i++) {
                 var pk = pairs[i][0];
                 var obj = undefined;
-                try { obj = JSON.parse(pairs[i][1]); } catch (e) {}
+                try { obj = stored.parse(pairs[i][1]); } catch (e) {}
                 if (obj && obj[keyPath] !== undefined) {
                     var idxKey = obj[keyPath];
                     if (_matchKey(query, idxKey)) {
@@ -553,7 +553,7 @@
                     });
                 }
             }
-            var valStr = JSON.stringify(value);
+            var valStr = stored.stringify(value);
             var resultKey = globalThis.__brokit_idb_put(dbName, storeName, k, valStr);
             queueMicrotask(function() { req._resolve(resultKey); });
         } catch (e) {
@@ -583,7 +583,7 @@
                         globalThis.__brokit_idb_delete(dbName, storeName, k);
                     });
                 }
-                var valStr = JSON.stringify(value);
+                var valStr = stored.stringify(value);
                 var resultKey = globalThis.__brokit_idb_put(dbName, storeName, k, valStr);
                 queueMicrotask(function() { req._resolve(resultKey); });
             }
@@ -601,7 +601,7 @@
         var storeName = this.name;
         try {
             var valStr = globalThis.__brokit_idb_get(dbName, storeName, String(key));
-            var result = (valStr !== undefined) ? JSON.parse(valStr) : undefined;
+            var result = (valStr !== undefined) ? stored.parse(valStr) : undefined;
             queueMicrotask(function() { req._resolve(result); });
         } catch (e) {
             queueMicrotask(function() { req._reject(e); });
@@ -673,7 +673,7 @@
             for (var i = 0; i < pairs.length && results.length < limit; i++) {
                 var k = pairs[i][0];
                 if (query instanceof IDBKeyRange && !query.includes(k)) continue;
-                try { results.push(JSON.parse(pairs[i][1])); }
+                try { results.push(stored.parse(pairs[i][1])); }
                 catch (e2) { results.push(pairs[i][1]); }
             }
             queueMicrotask(function() { req._resolve(results); });
@@ -741,7 +741,7 @@
             for (var i = 0; i < pairs.length; i++) {
                 var pk = pairs[i][0];
                 var val = undefined;
-                try { val = JSON.parse(pairs[i][1]); } catch (e) { val = pairs[i][1]; }
+                try { val = stored.parse(pairs[i][1]); } catch (e) { val = pairs[i][1]; }
                 var effectiveKey = (val && self.keyPath && val[self.keyPath] !== undefined) ? val[self.keyPath] : pk;
                 if (_matchKey(query, effectiveKey)) {
                     items.push({ key: effectiveKey, primaryKey: pk, value: val });
@@ -784,7 +784,7 @@
             for (var i = 0; i < pairs.length; i++) {
                 var pk = pairs[i][0];
                 var val = undefined;
-                try { val = JSON.parse(pairs[i][1]); } catch (e) { val = pairs[i][1]; }
+                try { val = stored.parse(pairs[i][1]); } catch (e) { val = pairs[i][1]; }
                 var effectiveKey = (val && self.keyPath && val[self.keyPath] !== undefined) ? val[self.keyPath] : pk;
                 if (_matchKey(query, effectiveKey)) {
                     items.push({ key: effectiveKey, primaryKey: pk, value: undefined });
