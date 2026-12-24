@@ -3,6 +3,7 @@
 #include "api/arg_reader.h"
 #include "api/object_builder.h"
 
+#include <filesystem>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -86,11 +87,17 @@ static std::string quoteIdent(const std::string& name) {
     return out;
 }
 
+// The databases of the folder the host set are the app's own storage, as its
+// localStorage is; in the working directory they are files like any other.
+static std::string idbRefusal(const std::string& path) {
+    return g_idbBasePath.empty() ? fsRefusal(path, FsAccess::Write) : std::string();
+}
+
 static sqlite3* openDb(const std::string& name, std::string* refusalOut = nullptr,
                        std::string* pathOut = nullptr) {
     std::string path = dbPath(name);
     if (pathOut) *pathOut = path;
-    if (auto r = fsRefusal(path, FsAccess::Write); !r.empty()) {
+    if (auto r = idbRefusal(path); !r.empty()) {
         if (refusalOut) *refusalOut = std::move(r);
         return nullptr;
     }
@@ -98,6 +105,10 @@ static sqlite3* openDb(const std::string& name, std::string* refusalOut = nullpt
     auto it = g_idbState.dbs.find(name);
     if (it != g_idbState.dbs.end()) return it->second;
 
+    if (!g_idbBasePath.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::path(std::u8string(g_idbBasePath.begin(), g_idbBasePath.end())), ec);
+    }
     sqlite3* db = nullptr;
     int rc = sqlite3_open(path.c_str(), &db);
     if (rc != SQLITE_OK) {
@@ -150,7 +161,7 @@ static bronze::Value js_idb_open(bronze::Value, std::span<const bronze::Value> a
     int requestedVersion = reader.getInt(1, 1);
 
     const std::string path = dbPath(dbName);
-    if (auto r = fsRefusal(path, FsAccess::Write); !r.empty()) {
+    if (auto r = idbRefusal(path); !r.empty()) {
         return throwFsDenied(r, path);
     }
 
@@ -497,7 +508,7 @@ static bronze::Value js_idb_delete_db(bronze::Value, std::span<const bronze::Val
     std::string dbName = reader.getString(0, "");
 
     std::string path = dbPath(dbName);
-    if (auto r = fsRefusal(path, FsAccess::Write); !r.empty()) {
+    if (auto r = idbRefusal(path); !r.empty()) {
         return throwFsDenied(r, path);
     }
 
