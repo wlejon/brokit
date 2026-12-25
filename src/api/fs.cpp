@@ -122,7 +122,19 @@ const char* fsErrorCode(const std::error_code& ec)
     if (ec == std::errc::io_error) return "EIO";
     if (ec == std::errc::read_only_file_system) return "EROFS";
     if (ec == std::errc::invalid_argument) return "EINVAL";
+    if (ec == std::errc::too_many_symbolic_link_levels) return "ELOOP";
+    if (ec == std::errc::filename_too_long) return "ENAMETOOLONG";
     return "ERR_FS";
+}
+
+// What a call that failed left in errno, as Node words it; without a reason the file is taken to be missing.
+static bronze::Value throwLast(const char* syscall, const std::string& path, int why)
+{
+    const std::error_code ec(why ? why : ENOENT, std::generic_category());
+    std::string reason = ec.message();
+    if (!reason.empty() && reason[0] >= 'A' && reason[0] <= 'Z') reason[0] += 'a' - 'A';
+    const char* code = fsErrorCode(ec);
+    return throwErrno(syscall, path.c_str(), code, (std::string(code) + ": " + reason + ", " + syscall + " '" + path + "'").c_str());
 }
 
 namespace {
@@ -266,10 +278,10 @@ static bronze::Value readFileSliceCommon(const std::string& rawPath, const std::
     std::string resolved = resolveFsPath(rawPath.c_str());
     if (auto r = fsRefusal(resolved, FsAccess::Read); !r.empty()) return throwFsDenied(r, resolved);
 
+    errno = 0;
     std::ifstream f(u8p(resolved), std::ios::in | std::ios::binary);
     if (!f) {
-        return throwErrno("open", resolved.c_str(), "ENOENT",
-                          ("ENOENT: no such file or directory, open '" + resolved + "'").c_str());
+        return throwLast("open", resolved, errno);
     }
 
     f.seekg(0, std::ios::end);
@@ -520,10 +532,10 @@ static bronze::Value js_writeFileSync(bronze::Value, std::span<const bronze::Val
         writeLen = data.size();
     }
 
+    errno = 0;
     std::ofstream f(u8p(pathStr), std::ios::out | std::ios::binary | std::ios::trunc);
     if (!f) {
-        return throwErrno("open", pathStr.c_str(), "ENOENT",
-                          ("ENOENT: no such file or directory, open '" + pathStr + "'").c_str());
+        return throwLast("open", pathStr, errno);
     }
     f.write(writePtr, static_cast<std::streamsize>(writeLen));
     if (!f) {
@@ -563,10 +575,10 @@ static bronze::Value js_appendFileSync(bronze::Value, std::span<const bronze::Va
         writeLen = data.size();
     }
 
+    errno = 0;
     std::ofstream f(u8p(pathStr), std::ios::out | std::ios::binary | std::ios::app);
     if (!f) {
-        return throwErrno("open", pathStr.c_str(), "ENOENT",
-                          ("ENOENT: no such file or directory, open '" + pathStr + "'").c_str());
+        return throwLast("open", pathStr, errno);
     }
     f.write(writePtr, static_cast<std::streamsize>(writeLen));
     f.close();
@@ -828,8 +840,7 @@ static bronze::Value js_chmodSync(bronze::Value, std::span<const bronze::Value> 
 #endif
 
     if (result != 0) {
-        return throwErrno("chmod", resolved.c_str(), "ENOENT",
-                          ("ENOENT: no such file or directory, chmod '" + resolved + "'").c_str());
+        return throwLast("chmod", resolved, errno);
     }
     return ev::undefined();
 }

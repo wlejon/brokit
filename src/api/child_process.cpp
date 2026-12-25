@@ -53,19 +53,6 @@ void startChild(const PROCESS_INFORMATION& pi, bool detached)
     }
     ResumeThread(pi.hThread);
 }
-#else
-// In the forked child, before exec: die with the parent. PDEATHSIG is Linux
-// only (and fires when the forking thread exits); the getppid() check catches
-// a parent that exited between fork and prctl.
-void dieWithParent(pid_t parent)
-{
-#ifdef __linux__
-    prctl(PR_SET_PDEATHSIG, SIGKILL);
-    if (getppid() != parent) _exit(127);
-#else
-    (void)parent;
-#endif
-}
 #endif
 
 // ---------------------------------------------------------------------------
@@ -394,101 +381,32 @@ static ExecResult runCommand(const std::string& command, const std::string& cwd,
         return result;
     }
 
-    // Prepare envp and cargv BEFORE fork() so the child performs no heap allocation.
-    std::vector<std::string> envStrs;
-    std::vector<char*> envp;
-    if (env) {
-        envStrs = buildEnvStrings(*env);
-        for (auto& s : envStrs) envp.push_back(const_cast<char*>(s.c_str()));
-        envp.push_back(nullptr);
-    }
-    std::vector<char*> cargv;
+    ChildStart how;
     if (argv && !argv->empty()) {
-        cargv.reserve(argv->size() + 1);
-        for (const auto& a : *argv) cargv.push_back(const_cast<char*>(a.c_str()));
-        cargv.push_back(nullptr);
+        how.file = argv->front();  // PATH search, no shell
+        how.argv = *argv;
+    } else {
+        how.file = "/bin/sh";
+        how.argv = {"sh", "-c", command};
     }
-
-    // Where the child writes why its exec failed; a good exec closes it.
-    int failPipe[2] = {-1, -1};
-    if (makeCloexecPipe(failPipe) != 0) {
-        closeAllPipes();
-        result.error = "Failed to create pipes";
-        return result;
-    }
-
-    const pid_t parent = getpid();
-    pid_t pid = fork();
+    how.cwd = cwd;
+    how.env = env;
+    how.in = stdinPipe[0];
+    how.out = stdoutPipe[1];
+    how.err = stderrPipe[1];
+    const ChildStarted started = startProgram(how);
+    const pid_t pid = started.pid;
     if (pid < 0) {
         closeAllPipes();
-        close(failPipe[0]);
-        close(failPipe[1]);
-        result.error = "Failed to fork";
-        return result;
-    }
-
-    if (pid == 0) {
-        // Child
-        dieWithParent(parent);
-        close(stdoutPipe[0]);
-        close(stderrPipe[0]);
-        close(stdinPipe[1]);
-
-        dup2(stdinPipe[0], STDIN_FILENO);
-        dup2(stdoutPipe[1], STDOUT_FILENO);
-        dup2(stderrPipe[1], STDERR_FILENO);
-
-        close(stdinPipe[0]);
-        close(stdoutPipe[1]);
-        close(stderrPipe[1]);
-
-        if (!cwd.empty()) {
-            if (chdir(cwd.c_str()) != 0) {
-                const int why = errno;
-                [[maybe_unused]] const ssize_t told = write(failPipe[1], &why, sizeof(why));
-                _exit(127);
-            }
-        }
-
-        // env REPLACES the child environment, so install it before exec.
-        // Assigning `environ` rather than using execve/execvpe keeps one exec
-        // path for both the shell and the argv case (execvpe is glibc-only).
-        if (env) {
-            environ = envp.data();
-        }
-
-        if (!cargv.empty()) {
-            execvp(cargv[0], cargv.data());   // PATH search, no shell
-            const int why = errno;
-            [[maybe_unused]] const ssize_t told = write(failPipe[1], &why, sizeof(why));
-            _exit(127);
-        }
-
-        execl("/bin/sh", "sh", "-c", command.c_str(), nullptr);
-        _exit(127);
-    }
-
-    // Parent
-    close(stdoutPipe[1]);
-    close(stderrPipe[1]);
-    close(stdinPipe[0]);
-
-    close(failPipe[1]);
-    int why = 0;
-    ssize_t heard;
-    do heard = read(failPipe[0], &why, sizeof(why)); while (heard < 0 && errno == EINTR);
-    close(failPipe[0]);
-    if (heard == static_cast<ssize_t>(sizeof(why)) && why != 0) {
-        close(stdoutPipe[0]);
-        close(stderrPipe[0]);
-        close(stdinPipe[1]);
-        int ended = 0;
-        waitpid(pid, &ended, 0);
-        result.error = why == ENOENT ? std::string("Failed to create process")
-                                     : std::string("Failed to create process: ") + strerror(why);
+        result.error = started.ours ? "Failed to fork"
+                       : started.why == ENOENT ? std::string("Failed to create process")
+                                               : std::string("Failed to create process: ") + strerror(started.why);
         result.exitCode = -1;
         return result;
     }
+    close(stdoutPipe[1]);
+    close(stderrPipe[1]);
+    close(stdinPipe[0]);
 
     // Write input
     if (!input.empty()) {
@@ -571,6 +489,10 @@ static ExecResult runCommand(const std::string& command, const std::string& cwd,
     waitpid(pid, &status, 0);
     if (WIFEXITED(status)) {
         result.exitCode = WEXITSTATUS(status);
+    } else if (WIFSIGNALED(status)) {
+        const char* name = signalName(WTERMSIG(status));
+        result.signal = name ? name : "SIG" + std::to_string(WTERMSIG(status));
+        result.exitCode = -1;
     } else {
         result.exitCode = -1;
     }
@@ -789,7 +711,8 @@ static bronze::Value js_spawnSync(bronze::Value, std::span<const bronze::Value> 
     obj.set("stdout", stringToOutput(res.stdoutData, opts.encoding));
     obj.set("stderr", stringToOutput(res.stderrData, opts.encoding));
     obj.set("status", res.exitCode >= 0 ? ev::fromDouble(res.exitCode) : ev::null());
-    obj.set("signal", res.timedOut ? ev::fromUtf8("SIGKILL") : ev::null());
+    obj.set("signal", res.timedOut ? ev::fromUtf8("SIGKILL") : !res.signal.empty() ? ev::fromUtf8(res.signal) : ev::null());
+    obj.set("timedOut", ev::fromBool(res.timedOut));  // taken off again in child_process.js
 
     if (!res.error.empty()) {
         // Node reports a spawn failure on the result rather than throwing.

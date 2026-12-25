@@ -199,6 +199,7 @@ set(BROKIT_API_SOURCES
     fs_watch_windows.cpp
     child_process.cpp
     child_process_spawn.cpp
+    child_process_start.cpp
     writable_stream.cpp
     websocket.cpp
     websocket_frames.cpp

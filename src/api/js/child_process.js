@@ -406,12 +406,16 @@
         return made;
     }
 
+    function codeOf(text) {
+        return /error (2|3|267)$|No such file|Not a directory/.test(text) ? 'ENOENT'
+            : /error 5$|Permission denied/.test(text) ? 'EACCES' : 'UNKNOWN';
+    }
+
     // The error of a program that could not be started, null for any other.
     function startFailure(e, file, args) {
         var text = String(e && e.message);
         if (text.indexOf('spawn failed') !== 0) return null;
-        var code = /error (2|3|267)$|No such file|Not a directory/.test(text) ? 'ENOENT'
-            : /error 5$|Permission denied/.test(text) ? 'EACCES' : 'UNKNOWN';
+        var code = codeOf(text);
         return noted(new Error('spawn ' + file + ' ' + code), code, 'spawn ' + file, file, args);
     }
 
@@ -568,15 +572,17 @@
 
     function spawnSync(file, args, options) {
         var a = argumentsOf(file, args, options);
-        var r = globalThis.__brokit_cp_spawnSync(a.file, a.args, a.options);
+        var r = globalThis.__brokit_cp_spawnSync(a.file, a.args, a.options), late = r.timedOut;
+        delete r.timedOut;
         r.stdout = asBuffer(r.stdout);
         r.stderr = asBuffer(r.stderr);
         if (r.error) {
             var missing = r.error.message === 'Failed to create process';
-            r.error = noted(missing ? new Error('spawnSync ' + a.file + ' ENOENT') : r.error, missing ? 'ENOENT' : 'UNKNOWN',
+            var code = missing ? 'ENOENT' : codeOf(r.error.message);
+            r.error = noted(code === 'UNKNOWN' ? r.error : new Error('spawnSync ' + a.file + ' ' + code), code,
                 'spawnSync ' + a.file, a.file, a.args);
             r.status = null;
-        } else if (r.signal && a.options.timeout > 0) {
+        } else if (late) {
             r.error = noted(new Error('spawnSync ' + a.file + ' ETIMEDOUT'), 'ETIMEDOUT', 'spawnSync ' + a.file, a.file, a.args);
         }
         deliver(r, a.options.stdio);

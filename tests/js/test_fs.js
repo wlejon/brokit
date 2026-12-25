@@ -343,6 +343,18 @@ globalThis.__test_onDone = function() {
     assert(pReaddirResult && pReaddirResult.indexOf('promises_test.txt') >= 0, 'fs.promises.readdir');
     assert(pError && pError.code === 'ENOENT' && pError instanceof Error, 'fs.promises.readFile rejects ENOENT with an Error');
 
+    if (process.platform !== 'win32') {
+        fs.symlinkSync('round', testDir + '/round');
+        var looped = null;
+        try { fs.readFileSync(testDir + '/round'); } catch (e) { looped = e; }
+        assertEqual(looped && looped.code, 'ELOOP', 'a link to itself');
+        fs.unlinkSync(testDir + '/round');
+        var aFolder = null;
+        try { fs.writeFileSync(testDir, 'x'); } catch (e) { aFolder = e; }
+        assertEqual(aFolder && aFolder.code, 'EISDIR', 'writing to a folder');
+        assert(/^EISDIR: is a directory, open '/.test(aFolder.message), 'and in words: ' + aFolder.message);
+    }
+
     // ── Cleanup ───────────────────────────────────────────────────────────
     fs.rmSync(testDir, { recursive: true, force: true });
     assert(!fs.existsSync(testDir), 'cleanup: test directory removed');

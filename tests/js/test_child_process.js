@@ -155,5 +155,17 @@ assert(catResult.indexOf('hello from fs') !== -1, 'fs + child_process integratio
 const nowhere = cp.spawnSync(isWin ? 'cmd' : 'sh', [], { cwd: testDir + '/none-such' });
 assert(nowhere.error && nowhere.error.code === 'ENOENT' && nowhere.status === null, 'no such cwd');
 
+if (!isWin) {
+    // PATH is the child's own; a script that names no interpreter is the shell's; one that may not be run says so.
+    fs.mkdirSync(testDir + '/bin'); fs.writeFileSync(testDir + '/bin/plain-script', 'echo "$1 of $NAME"\n'); fs.chmodSync(testDir + '/bin/plain-script', 0o755); fs.writeFileSync(testDir + '/bin/shut', 'echo no\n'); fs.chmodSync(testDir + '/bin/shut', 0o644);
+    const env = { PATH: '/nowhere:' + fs.realpathSync(testDir) + '/bin:/bin:/usr/bin', NAME: 'its own' };
+    const own = cp.spawnSync('plain-script', ['one'], { env, encoding: 'utf8' });
+    assertEqual(own.stdout, 'one of its own\n', 'found in the PATH of the child');
+    assertEqual(cp.spawnSync('plain-script', []).error.code, 'ENOENT', 'and not in this one');
+    assertEqual(cp.spawnSync('shut', [], { env }).error.code, 'EACCES', 'one that may not be run');
+    // What a signal does here is not what it does there.
+    assertEqual(cp.spawnSync('sh', ['-c', 'kill -TERM $$']).signal, 'SIGTERM', 'ended by a signal');
+}
+
 // Cleanup
 fs.rmSync(testDir, { recursive: true, force: true });

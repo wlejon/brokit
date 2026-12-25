@@ -126,6 +126,7 @@ struct ExecResult {
     std::string stdoutData;
     std::string stderrData;
     int exitCode = -1;
+    std::string signal;  // the one that ended it, when one did
     bool timedOut = false;
     std::string error;
 };
@@ -163,9 +164,22 @@ std::wstring buildEnvBlock(const EnvList& env);
 std::string quoteArg(const std::string& s);
 bool buildHandleList(std::vector<uint8_t>& attrBuf, const HANDLE* handles, size_t count);
 #else
-void dieWithParent(pid_t parent);
 std::vector<std::string> buildEnvStrings(const EnvList& env);
 int makeCloexecPipe(int p[2]);
+
+/// A program to start: `file` is looked for in the PATH it will have, `argv` begins with its own name.
+struct ChildStart {
+    std::string file;
+    std::vector<std::string> argv;
+    std::string cwd;
+    const EnvList* env = nullptr;       // all of its environment; null for this process's own
+    int in = -1, out = -1, err = -1;    // what its streams become, -1 for this process's own
+    std::string outFile, errFile;       // or the files that they go to
+    bool detached = false;              // else it ends with this process
+};
+/// Its pid, or -1 and why: `ours` when this process had no room for it, else as the program or its folder has it.
+struct ChildStarted { pid_t pid; int why; bool ours; };
+ChildStarted startProgram(const ChildStart& how);  // child_process_start.cpp
 #endif
 
 // Async spawn bindings (child_process_spawn.cpp)

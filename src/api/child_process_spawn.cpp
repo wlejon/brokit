@@ -328,117 +328,32 @@ bronze::Value js_spawnAsync(bronze::Value, std::span<const bronze::Value> a)
         if (inPipe[0]  >= 0) { ::close(inPipe[0]);  inPipe[0]  = -1; }
     };
 
-    int execPipe[2] = {-1, -1};
-    if (makeCloexecPipe(execPipe) != 0) {
-        closeChildEnds();
-        return ev::throwTypeError("spawn failed: pipe");
-    }
-
-    // Prepare argv and envp BEFORE fork() so the child performs no heap allocation.
-    std::string shellLine;
-    std::vector<char*> cArgv;
+    ChildStart how;
     if (opts.shell) {
-        shellLine = file;
-        for (const auto& aItem : args) { shellLine += " "; shellLine += aItem; }
-        cArgv.push_back(const_cast<char*>("sh"));
-        cArgv.push_back(const_cast<char*>("-c"));
-        cArgv.push_back(const_cast<char*>(shellLine.c_str()));
+        std::string line = file;
+        for (const auto& a : args) line += " " + a;
+        how.file = "/bin/sh";
+        how.argv = {"sh", "-c", std::move(line)};
     } else {
-        cArgv.push_back(const_cast<char*>(file.c_str()));
-        for (const auto& aItem : args) cArgv.push_back(const_cast<char*>(aItem.c_str()));
+        how.file = file;
+        how.argv = {file};
+        how.argv.insert(how.argv.end(), args.begin(), args.end());
     }
-    cArgv.push_back(nullptr);
-    std::vector<std::string> envStrs;
-    std::vector<char*> envp;
-    if (opts.hasEnv) {
-        envStrs = buildEnvStrings(opts.env);
-        for (auto& s : envStrs) envp.push_back(const_cast<char*>(s.c_str()));
-        envp.push_back(nullptr);
-    }
-
-    const pid_t parent = getpid();
-    pid_t pid = fork();
-    if (pid < 0) {
-        close(execPipe[0]);
-        close(execPipe[1]);
-        closeChildEnds();
-        return ev::throwTypeError("spawn failed: fork");
-    }
-    if (pid == 0) {
-        close(execPipe[0]);
-        if (opts.detached) {
-            setsid();
-            if (!opts.pipeStdio) {
-                int devnull = open("/dev/null", O_RDWR);
-                if (devnull >= 0) {
-                    dup2(devnull, STDIN_FILENO);
-                    if (opts.stdoutFile.empty()) dup2(devnull, STDOUT_FILENO);
-                    if (opts.stderrFile.empty()) dup2(devnull, STDERR_FILENO);
-                    if (devnull > 2) close(devnull);
-                }
-            }
-        } else {
-            dieWithParent(parent);
-        }
-        if (opts.pipeStdio) {
-            ::close(outPipe[0]);
-            ::close(errPipe[0]);
-            ::close(inPipe[1]);
-            dup2(outPipe[1], STDOUT_FILENO);
-            dup2(errPipe[1], STDERR_FILENO);
-            dup2(inPipe[0],  STDIN_FILENO);
-            ::close(outPipe[1]);
-            ::close(errPipe[1]);
-            ::close(inPipe[0]);
-        }
-        if (!opts.cwd.empty()) {
-            if (chdir(opts.cwd.c_str()) != 0) {
-                const int why = errno;
-                [[maybe_unused]] const ssize_t told = write(execPipe[1], &why, sizeof(why));
-                _exit(127);
-            }
-        }
-        if (!opts.stdoutFile.empty()) {
-            int fd = open(opts.stdoutFile.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-            if (fd < 0) _exit(127);
-            dup2(fd, STDOUT_FILENO);
-            if (opts.stderrFile == opts.stdoutFile) dup2(fd, STDERR_FILENO);
-            close(fd);
-        }
-        if (!opts.stderrFile.empty() && opts.stderrFile != opts.stdoutFile) {
-            int fd = open(opts.stderrFile.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-            if (fd < 0) _exit(127);
-            dup2(fd, STDERR_FILENO);
-            close(fd);
-        }
-        if (opts.hasEnv) {
-            environ = envp.data();
-        }
-        execvp(opts.shell ? "/bin/sh" : file.c_str(), cArgv.data());
-        int execErrno = errno;
-        const char* p = reinterpret_cast<const char*>(&execErrno);
-        size_t left = sizeof(execErrno);
-        while (left > 0) {
-            ssize_t n = write(execPipe[1], p, left);
-            if (n <= 0) break;
-            p += n;
-            left -= static_cast<size_t>(n);
-        }
-        _exit(127);
-    }
-    handle->pid = pid;
-
+    how.cwd = opts.cwd;
+    how.env = opts.hasEnv ? &opts.env : nullptr;
+    how.in = inPipe[0];
+    how.out = outPipe[1];
+    how.err = errPipe[1];
+    how.outFile = opts.stdoutFile;
+    how.errFile = opts.stderrFile;
+    how.detached = opts.detached;
+    const ChildStarted started = startProgram(how);
     closeChildEnds();
-
-    close(execPipe[1]);
-    int childErrno = 0;
-    ssize_t got = read(execPipe[0], &childErrno, sizeof(childErrno));
-    close(execPipe[0]);
-    if (got == static_cast<ssize_t>(sizeof(childErrno)) && childErrno != 0) {
-        int status = 0;
-        waitpid(pid, &status, 0);
-        return ev::throwTypeError(("spawn failed: " + file + ": " + strerror(childErrno)).c_str());
+    if (started.pid < 0) {
+        if (started.ours) return ev::throwTypeError("spawn failed: fork");
+        return ev::throwTypeError(("spawn failed: " + file + ": " + strerror(started.why)).c_str());
     }
+    handle->pid = started.pid;
 #endif
 
     if (opts.pipeStdio) {
