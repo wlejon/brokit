@@ -364,6 +364,8 @@ void resetPageState()
     resetDownloads();          // transfers cancelled; their .part files stay for a resume
     resetAsyncContext();       // AsyncLocalStorage stores
     resetDns();
+    resetIpc();
+    resetTlsSessions();
 
     // Then the JS facades, which outlive the page with the realm: each lets
     // go of the old page's wrappers (and with them its listeners), so neither

@@ -302,8 +302,13 @@ void flushOutBuf(NetHandle* h)
             if (n == 0) break;
             if (n < 0) { failHandle(h, "TLS write failed", "EPIPE"); return; }
         } else {
+#ifdef MSG_NOSIGNAL
+            constexpr int flags = MSG_NOSIGNAL;    // (a peer that is gone is EPIPE, not SIGPIPE)
+#else
+            constexpr int flags = 0;
+#endif
             n = ::send(h->fd, reinterpret_cast<const char*>(h->outBuf.data() + sent),
-                       static_cast<int>(left > (1u << 30) ? (1u << 30) : left), 0);
+                       static_cast<int>(left > (1u << 30) ? (1u << 30) : left), flags);
         }
         if (n > 0) {
             sent += static_cast<size_t>(n);
@@ -758,6 +763,7 @@ static bronze::Value js_net_tick(bronze::Value, std::span<const bronze::Value>)
                 c->kind = NetHandle::Kind::TcpConn;
                 c->id = g_nextId++;
                 c->fd = cfd;
+                c->paused = h->paused;    // (js/node_cluster.js: another process is to read it)
                 describeAddr(reinterpret_cast<sockaddr*>(&ss), slen,
                              c->remoteAddress, c->remotePort);
                 cacheLocalInfo(c);

@@ -17,6 +17,9 @@
         return tag === 'BUTTON' ? type !== 'reset' && type !== 'button' : tag === 'INPUT' && (type === 'submit' || type === 'image');
     };
 
+    // The inputs, by type, that submit their direction under their `dirname`.
+    const directed = ['hidden', 'text', 'search', 'tel', 'url', 'email', 'password', 'submit', 'reset', 'button', ''];
+
     function entriesOfForm(form, submitter) {
         const list = [], add = (name, value) => list.push([usv(name), typeof value === 'string' ? usv(value) : value]);
         const elements = Array.from(form.elements || []);
@@ -44,13 +47,19 @@
             const name = c.name || (c.getAttribute && c.getAttribute('name')) || '';
             if (tag === 'INPUT' && type === 'image') {
                 if (c !== submitter) continue;
-                add(name ? `${name}.x` : 'x', '0');
-                add(name ? `${name}.y` : 'y', '0');
+                // (Where it was clicked, of a host that knows.)
+                const clicked = c[Symbol.for('brokit.clickPoint')];
+                const at = typeof clicked === 'function' ? clicked.call(c) : { x: 0, y: 0 };
+                add(name ? `${name}.x` : 'x', `${at.x}`);
+                add(name ? `${name}.y` : 'y', `${at.y}`);
                 continue;
             }
             if (name === '') continue;
             if (tag === 'BUTTON' || (tag === 'INPUT' && (type === 'submit' || type === 'button' || type === 'reset'))) {
-                if (c === submitter) add(name, `${c.value ?? ''}`);
+                if (c !== submitter) continue;
+                add(name, `${c.value ?? ''}`);
+            } else if (tag === 'INPUT' && type === 'hidden' && name.toLowerCase() === '_charset_') {
+                add(name, 'UTF-8');
             } else if (tag === 'SELECT') {
                 const options = c.options || c.children || [];
                 for (let j = 0; j < options.length; ++j) {
@@ -66,6 +75,10 @@
                 for (let j = 0; j < files.length; ++j) add(name, files[j]);
             } else if (tag === 'INPUT' || tag === 'TEXTAREA') {
                 add(name, `${c.value ?? ''}`);
+            }
+            if (tag === 'TEXTAREA' || (tag === 'INPUT' && directed.includes(type))) {
+                const dirname = (c.getAttribute && c.getAttribute('dirname')) || '';
+                if (dirname !== '') add(dirname, typeof c.matches === 'function' && c.matches(':dir(rtl)') ? 'rtl' : 'ltr');
             }
         }
         return list;

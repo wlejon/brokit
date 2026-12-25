@@ -7,13 +7,19 @@
         globalThis.__brokit_now = function() { return Date.now(); };
     }
 
+    // A delay as the web takes it: a 32-bit integer ("5" is 5), never negative.
+    function _delay(value) {
+        var ms = value | 0;
+        return ms > 0 ? ms : 0;
+    }
+
     globalThis.setTimeout = function(fn, delay) {
         if (typeof fn !== 'function') return 0;
         var id = _nextId++;
         var args = Array.prototype.slice.call(arguments, 2);
         _timers[id] = {
             fn: fn, args: args,
-            fireAt: globalThis.__brokit_now() + (delay || 0),
+            fireAt: globalThis.__brokit_now() + _delay(delay),
             interval: -1
         };
         return id;
@@ -23,7 +29,7 @@
         if (typeof fn !== 'function') return 0;
         var id = _nextId++;
         var args = Array.prototype.slice.call(arguments, 2);
-        var ms = delay > 0 ? +delay : 0;
+        var ms = _delay(delay);
         _timers[id] = {
             fn: fn, args: args,
             fireAt: globalThis.__brokit_now() + ms,

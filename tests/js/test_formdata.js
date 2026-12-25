@@ -206,6 +206,25 @@ function listed(data) { return Array.from(data).map(function(e) { return e.join(
 assertEqual(listed(new FormData(form)), 'text=t&pick=yes', 'the entries of a form');
 assertEqual(listed(new FormData(form, go)), 'text=t&pick=yes&go=one', 'with the button that submits it');
 assertEqual(listed(new FormData(form, picture)), 'text=t&pick=yes&at.x=0&at.y=0', 'or an image button, in its place');
+picture[Symbol.for('brokit.clickPoint')] = function() { return { x: 3, y: 4 }; };
+assertEqual(listed(new FormData(form, picture)), 'text=t&pick=yes&at.x=3&at.y=4', 'where it was clicked');
+
+function directed(tagName, type, rtl) {
+    return control(tagName, {
+        type: type, name: 'say', value: 'v',
+        getAttribute: function(name) { return name === 'dirname' ? 'way' : null; },
+        matches: function(s) { return s === ':dir(rtl)' && rtl; }
+    });
+}
+var plain = form.elements;
+form.elements = [
+    control('INPUT', { type: 'hidden', name: '_CharSet_', value: 'x' }),
+    control('INPUT', { type: 'text', name: '_charset_', value: 'mine' }),
+    directed('TEXTAREA', 'textarea', true), directed('INPUT', 'text', false), directed('INPUT', 'number', true)
+];
+assertEqual(listed(new FormData(form)), '_CharSet_=UTF-8&_charset_=mine&say=v&way=rtl&say=v&way=ltr&say=v',
+    'the encoding, and the direction of a text');
+form.elements = plain;
 
 var HostEvent = globalThis.FormDataEvent;
 globalThis.FormDataEvent = function(type, init) { this.type = type; this.formData = init.formData; this.bubbles = init.bubbles; };

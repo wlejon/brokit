@@ -332,7 +332,7 @@
     // ── The child's side ─────────────────────────────────────────────────────
 
     // process has its channel from the first line of the program; it is opened
-    // at the first use, or once that program has been read. It keeps the
+    // at the first use or listener, or once that program has been read. It keeps the
     // program going while 'message' or 'disconnect' is listened for.
     function become() {
         var advanced = process.env[MODE] === 'advanced', opened = false;
@@ -358,7 +358,11 @@
             var plain = process[name];
             process[name] = function(type) {
                 var out = plain.apply(process, arguments);
-                if (type === undefined || type === 'message' || type === 'disconnect') watch();
+                if (type === undefined || type === 'message' || type === 'disconnect') {
+                    // (Some hosts wait for sockets and not for timers.)
+                    if (process.listenerCount(type) > 0) open();
+                    watch();
+                }
                 return out;
             };
         });

@@ -114,12 +114,24 @@ else()
     bronze_compile_js(node_worker_threads bronze_node_worker_threads_main)
     bronze_compile_js(node_test_mock     bronze_node_test_mock_main)
     bronze_compile_js(node_test          bronze_node_test_main)
+    bronze_compile_js(node_test_run      bronze_node_test_run_main)
+    bronze_compile_js(node_dns_servers   bronze_node_dns_servers_main)
+    bronze_compile_js(better_sqlite3     bronze_better_sqlite3_main)
+    bronze_compile_js(node_callsites     bronze_node_callsites_main)
     bronze_compile_js(node_console       bronze_node_console_main)
     bronze_compile_js(node_punycode      bronze_node_punycode_main)
     bronze_compile_js(node_v8            bronze_node_v8_main)
     bronze_compile_js(node_crypto_keys   bronze_node_crypto_keys_main)
     bronze_compile_js(node_crypto_cipher bronze_node_crypto_cipher_main)
     bronze_compile_js(node_x509          bronze_node_x509_main)
+    bronze_compile_js(node_ipc           bronze_node_ipc_main)
+    bronze_compile_js(node_cluster       bronze_node_cluster_main)
+    bronze_compile_js(node_tls_server    bronze_node_tls_server_main)
+    bronze_compile_js(node_https_server  bronze_node_https_server_main)
+    bronze_compile_js(node_hpack         bronze_node_hpack_main)
+    bronze_compile_js(node_http2_session bronze_node_http2_session_main)
+    bronze_compile_js(node_http2_stream  bronze_node_http2_stream_main)
+    bronze_compile_js(node_http2         bronze_node_http2_main)
     # brokit.mail and brokit.calendar, loaded the same way.
     foreach(_js mail_bytes mail_header mail_mime mail_text mail_build mail_wire mail_imap_data mail_imap
                 mail_smtp mail_pop3 mail_http mail_jmap mail_files calendar_text calendar_zone
@@ -205,14 +217,22 @@ set(BROKIT_API_SOURCES
     http.cpp
     http_js.cpp
     sqlite.cpp
+    sqlite_statement.cpp
+    sqlite_function.cpp
+    sqlite_backup.cpp
     sqlite_js.cpp
     async_context.cpp
     node_modules.cpp
     node_fs.cpp
     node_process.cpp
     node_vm.cpp
+    vm_deadline.cpp
     node_tls.cpp
     node_dns.cpp
+    ipc_channel.cpp
+    tls_session_js.cpp
+    tls_session_openssl.cpp
+    tls_session_schannel.cpp
     calendar_zone.cpp
 )
 
@@ -260,7 +280,7 @@ if(WIN32)
     target_link_libraries(brokit_api PUBLIC ws2_32)
 else()
     find_package(OpenSSL REQUIRED)
-    target_link_libraries(brokit_api PUBLIC OpenSSL::Crypto)
+    target_link_libraries(brokit_api PUBLIC OpenSSL::SSL OpenSSL::Crypto)
     # node_dns.cpp: res_query and dn_expand (glibc 2.34 and later have them in
     # libc and keep an empty libresolv).
     target_link_libraries(brokit_api PUBLIC resolv)

@@ -1,5 +1,5 @@
-// Node's `https`: http's client over tls sockets. Serving it is not supported
-// (see node_tls.js).
+// Node's `https`: http's client over tls sockets. node_https_server.js has the
+// server.
 
 (function() {
     'use strict';
@@ -42,16 +42,13 @@
         return url ? new http.ClientRequest(input, options, cb) : new http.ClientRequest(options, cb);
     }
 
-    function Server(options, listener) { return tls.createServer(options, listener); }
-
     var https = {
         Agent: Agent, globalAgent: globalAgent, request: request,
         get: function() {
             var req = request.apply(null, arguments);
             req.end();
             return req;
-        },
-        Server: Server, createServer: Server
+        }
     };
     globalThis.__brokit_modules['https'] = https;
 })();

@@ -162,6 +162,9 @@
     if (performance.timeOrigin === undefined) performance.timeOrigin = Date.now() - performance.now();
     if (!performance.timerify) performance.timerify = timerify;
     if (!performance.toJSON) performance.toJSON = function() { return { timeOrigin: performance.timeOrigin }; };
+    // A fetch that is not the host's tells of itself so (undici); nothing here
+    // lists them.
+    if (!performance.markResourceTiming) performance.markResourceTiming = function() {};
     // The loop is the host's, which does not say how long it slept.
     if (!performance.eventLoopUtilization) {
         performance.eventLoopUtilization = function() { return { idle: 0, active: 0, utilization: 0 }; };

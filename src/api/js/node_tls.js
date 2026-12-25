@@ -1,10 +1,10 @@
-// Node's `tls`, the client half: a TLSSocket is a net.Socket whose bytes go
-// through the TLS fetch uses (node_tls.cpp), over a connection of its own or
-// one already open (`socket`, as STARTTLS protocols need). Certificates are
-// checked against the system's, or `ca`.
+// Node's `tls`: a client's TLSSocket is a net.Socket whose bytes go through the
+// TLS fetch uses (node_tls.cpp), over a connection of its own or one already
+// open (`socket`, as STARTTLS protocols need). Certificates are checked against
+// the system's, or `ca`. What that library does not tell (the protocol and
+// cipher agreed on, the session) reads as null.
 //
-// There is no server half: createServer throws. What the TLS library does not
-// tell (the protocol and cipher agreed on, the session) reads as null.
+// node_tls_server.js has the servers, and the clients that need more than this.
 
 (function() {
     'use strict';
@@ -28,13 +28,21 @@
         this.cert = pem(options.cert);
         this.key = pem(options.key);
         this.passphrase = options.passphrase;
+        // (A key of a list may have its own.)
+        if (Array.isArray(options.key) && options.key[0] && options.key[0].passphrase !== undefined) this.passphrase = options.key[0].passphrase;
+        this.minVersion = options.minVersion;
+        this.maxVersion = options.maxVersion;
+        this.secureProtocol = options.secureProtocol;
     }
+
+    // What node_tls_server.js adds: connect, needsSession, serverSide.
+    var own = {};
     function createSecureContext(options) { return new SecureContext(options); }
 
     function TLSSocket(socket, options) {
         if (!(this instanceof TLSSocket)) return new TLSSocket(socket, options);
         options = Object.assign({}, options);
-        if (options.isServer) throw noServer();
+        if (options.isServer) return own.serverSide(socket, options);
         net.Socket.call(this, options);
         this._tls = options;
         this.encrypted = true;
@@ -143,13 +151,11 @@
             else if (i === 0) options.port = arg;
         });
         var under = options.socket || null;
-        if (under && !(under instanceof net.Socket)) {
-            throw node.error(Error, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', 'tls: `socket` must be a net.Socket');
-        }
         options.host = options.host || (under && under._host) || options.servername || '127.0.0.1';
         options.port = options.port || (under && under.remotePort) || 443;
-        var socket = new TLSSocket(under, options);
+        var here = own.needsSession(options), socket = here ? own.connect(options) : new TLSSocket(under, options);
         if (cb) socket.once('secureConnect', cb);
+        if (here) return socket;
         function start() { net.Socket.prototype.connect.call(socket, { host: options.host, port: options.port, timeout: options.timeout }); }
         if (under && under.connecting) {
             under.once('connect', start);
@@ -188,15 +194,11 @@
         return err;
     }
 
-    function noServer() {
-        return node.error(Error, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', 'tls: serving TLS is not supported; put a proxy in front of a plain server');
-    }
-    function Server() { throw noServer(); }
-
     globalThis.__brokit_modules['tls'] = {
         connect: connect, TLSSocket: TLSSocket, SecureContext: SecureContext, createSecureContext: createSecureContext,
-        checkServerIdentity: checkServerIdentity, Server: Server, createServer: function() { throw noServer(); },
+        checkServerIdentity: checkServerIdentity,
         rootCertificates: Object.freeze([]), getCiphers: function() { return []; },
         DEFAULT_MIN_VERSION: 'TLSv1.2', DEFAULT_MAX_VERSION: 'TLSv1.3', DEFAULT_ECDH_CURVE: 'auto'
     };
+    Object.defineProperty(globalThis.__brokit_modules['tls'], '__own', { value: own });
 })();

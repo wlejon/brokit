@@ -261,9 +261,6 @@
         this._mocks.push(context);
         return new Proxy(object, { get: function(target, key) { return key === 'mock' ? context : target[key]; } });
     };
-    MockTracker.prototype.module = function() {
-        throw node.error(Error, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', 'mock.module() is not supported');
-    };
     MockTracker.prototype.restoreAll = function() {
         this._mocks.slice().reverse().forEach(function(context) { context.restore(); });
     };

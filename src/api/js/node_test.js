@@ -317,6 +317,28 @@
 
     var running = false, began = 0, totals = null, failures = [], listeners = [];
 
+    // Whether run() (node_test_run.js) asked for this one, by the names of it
+    // and what it is in; a suite is wanted for those in it that are.
+    async function wanted(test) {
+        if (!node.testFilter) return true;
+        if (test.kind === 'suite') {
+            try { await test.built; } catch (err) { return true; }
+            var kept = [];
+            for (var i = 0; i < test.children.length; i++) {
+                if (await wanted(test.children[i])) kept.push(test.children[i]);
+                else test.children[i].settle();
+            }
+            test.children = kept;
+            return kept.length > 0;
+        }
+        var names = [], only = false;
+        for (var t = test; t.kind !== 'root'; t = t.parent) {
+            names.unshift(t.name);
+            if (t.options.only) only = true;
+        }
+        return node.testFilter(names.join(' '), only);
+    }
+
     function schedule() {
         if (running) return;
         running = true;
@@ -330,7 +352,11 @@
 
     async function runRoot() {
         for (;;) {
-            while (root.children.length) await run(root.children.shift());
+            while (root.children.length) {
+                var next = root.children.shift();
+                if (await wanted(next)) await run(next);
+                else next.settle();
+            }
             // (More may be declared by what waited for the last of these.)
             await new Promise(function(resolve) { setTimeout(resolve, 0); });
             if (!root.children.length) break;
@@ -388,6 +414,11 @@
 
     var write = null;
     function tell(type, data) {
+        if (node.testTell) {        // (run() reports instead)
+            node.testTell({ type: type, data: data });
+            listeners.forEach(function(fn) { fn({ type: type, data: data }); });
+            return;
+        }
         if (!write) {
             var asked = (process.execArgv || []).concat(process.argv || []).map(function(a) { return /^--test-reporter=(.+)$/.exec(a); }).filter(Boolean)[0];
             write = (formats[asked && asked[1]] || formats.spec)();
@@ -490,14 +521,13 @@
     Object.assign(test, {
         test: test, it: test, suite: suite, describe: suite,
         before: hook('before'), after: hook('after'), beforeEach: hook('beforeEach'), afterEach: hook('afterEach'),
-        mock: new MockTracker(),
-        run: function() {
-            throw node.error(Error, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', 'node:test run() is not supported: run the files themselves');
-        }
+        mock: new MockTracker()
     });
     test.default = test;
     // For a program that wants what the reporters are told.
     Object.defineProperty(test, '__listen', { value: function(fn) { listeners.push(fn); } });
+    // Whether there are tests yet to run.
+    Object.defineProperty(test, '__pending', { value: function() { return running; } });
 
     M['test'] = test;
     M['test/reporters'] = reporters;

@@ -2,7 +2,8 @@
 //
 // Code from strings needs the host's evaluator. Where the host has none (an
 // executable built ahead of time) every one of these throws what eval does.
-// `timeout` is not kept to: nothing can stop a script from this thread.
+// `timeout` ends the script where it is, unless it is in a native function: it
+// is ended when that returns.
 
 (function() {
     'use strict';
@@ -44,7 +45,12 @@
 
     function run(id, code, options) {
         needEvaluator();
-        return globalThis.__brokit_vm_run(id, String(code), nameOf(options));
+        var timeout = options !== null && typeof options === 'object' ? options.timeout : undefined;
+        if (timeout !== undefined) {
+            if (typeof timeout !== 'number') throw node.badArg('options.timeout', 'of type number', timeout);
+            if (!Number.isInteger(timeout) || timeout < 1) throw node.outOfRange('options.timeout', 'an integer >= 1', timeout);
+        }
+        return globalThis.__brokit_vm_run(id, String(code), nameOf(options), timeout || 0);
     }
 
     class Script {
@@ -58,12 +64,13 @@
             // A syntax error is this constructor's, not the first run's.
             void new Function(this.#code.replace(/^#!.*/, ''));
         }
-        runInThisContext() { return run(0, this.#code, this.#name); }
-        runInContext(object) {
+        #run(id, options) { return run(id, this.#code, { filename: this.#name, timeout: options ? options.timeout : undefined }); }
+        runInThisContext(options) { return this.#run(0, options); }
+        runInContext(object, options) {
             if (!isContext(object)) throw node.badArg('contextifiedObject', 'an vm.Context', object);
-            return run(contexts.get(object), this.#code, this.#name);
+            return this.#run(contexts.get(object), options);
         }
-        runInNewContext(object, options) { return this.runInContext(createContext(object, options)); }
+        runInNewContext(object, options) { return this.runInContext(createContext(object, options), options); }
         createCachedData() { return globalThis.Buffer.alloc(0); }
     }
 

@@ -50,6 +50,9 @@ struct WSConnection {
     // Bytes of messages the socket took from send() since the last tick:
     // bufferedAmount goes down between turns of the event loop, not within one.
     size_t takenThisTurn = 0;
+    // Bytes of messages that went with a failed connection, unsent:
+    // bufferedAmount does not go back to zero as a socket closes.
+    size_t lost = 0;
     // The last tick stopped reading at its budget, with more to be had.
     bool moreToRead = false;
 
@@ -218,6 +221,15 @@ static bronze::Value js_ws_connect(bronze::Value, std::span<const bronze::Value>
     return result.build();
 }
 
+// The bytes of messages the socket has not taken.
+static size_t ws_waiting(const WSConnection* conn)
+{
+    size_t bytes = 0;
+    for (const auto& out : conn->outbox)
+        bytes += out.sent ? (std::min)(out.content, out.data.size() - out.sent) : out.content;
+    return bytes;
+}
+
 // Hand the socket as much of the outbox as it takes now; the tick sends the
 // rest as it drains. False when the connection has failed, which closes it.
 static bool ws_flush(WSConnection* conn)
@@ -230,6 +242,7 @@ static bool ws_flush(WSConnection* conn)
         out.sent += sent;
         if (rc == CURLE_AGAIN) return true;
         if (rc != CURLE_OK) {
+            conn->lost += ws_waiting(conn);
             conn->outbox.clear();
             if (conn->state != 3) {
                 conn->state = 3;
@@ -333,15 +346,6 @@ bool addWebSocketFds(const std::function<void(socket_t, bool)>& add)
     return ready;
 }
 
-// The bytes of messages the socket has not taken.
-static size_t ws_waiting(const WSConnection* conn)
-{
-    size_t bytes = 0;
-    for (const auto& out : conn->outbox)
-        bytes += out.sent ? (std::min)(out.content, out.data.size() - out.sent) : out.content;
-    return bytes;
-}
-
 // ---------------------------------------------------------------------------
 // __brokit_ws_send(id, data, binary) → bool
 // ---------------------------------------------------------------------------
@@ -379,7 +383,8 @@ static bronze::Value js_ws_send(bronze::Value, std::span<const bronze::Value> ar
     const size_t queued = ws_waiting(conn) + payload.size();
     const bool sent = ws_send(conn, payload, binary ? WebSocketFrames::kBinary : WebSocketFrames::kText);
     const size_t waiting = ws_waiting(conn);
-    if (queued > waiting) conn->takenThisTurn += queued - waiting;
+    // (Of a send that failed, what was left is in `lost`.)
+    if (sent && queued > waiting) conn->takenThisTurn += queued - waiting;
     return ev::fromBool(sent);
 }
 
@@ -392,7 +397,8 @@ static bronze::Value js_ws_buffered(bronze::Value, std::span<const bronze::Value
     ArgReader reader(args);
     auto it = g_ws_conns.find(args.empty() ? -1 : reader.getInt(0, -1));
     if (it == g_ws_conns.end()) return ev::fromDouble(0);
-    return ev::fromDouble(static_cast<double>(ws_waiting(it->second) + it->second->takenThisTurn));
+    const WSConnection* conn = it->second;
+    return ev::fromDouble(static_cast<double>(ws_waiting(conn) + conn->takenThisTurn + conn->lost));
 }
 
 // ---------------------------------------------------------------------------
@@ -495,6 +501,7 @@ static bronze::Value js_ws_recv(bronze::Value, std::span<const bronze::Value> ar
         result.set("type", "close");
         result.set("code", static_cast<double>(conn->closeCode));
         result.set("reason", conn->closeReason);
+        result.set("unsent", static_cast<double>(ws_waiting(conn) + conn->lost));
         g_ws_conns.erase(it);
         if (conn->easy) {
             if (g_ws_multi) curl_multi_remove_handle(g_ws_multi, conn->easy);

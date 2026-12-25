@@ -499,4 +499,10 @@
         setDefaultAutoSelectFamily: function() {}
     };
     Object.defineProperty(globalThis.__brokit_modules['net'], '__connectArgs', { value: connectArgs });
+
+    // In a worker of a cluster, listen() is the primary's to do: reading the
+    // module sees to that. (It may be what is reading this one.)
+    if (globalThis.process && globalThis.process.env.NODE_UNIQUE_ID !== undefined && globalThis.process.send) {
+        void globalThis.__brokit_modules['cluster'];
+    }
 })();

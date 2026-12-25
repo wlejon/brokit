@@ -632,6 +632,10 @@
                 text = Array.from(text, function(c) { return c.length > 1 || c.charCodeAt(0) > most ? '?' : c; }).join('');
             }
             return Buffer.from(text, kind);
+        },
+        // The Blob of a URL of URL.createObjectURL().
+        resolveObjectURL: function(id) {
+            return (globalThis.__brokit_getBlobByURL && globalThis.__brokit_getBlobByURL(String(id))) || undefined;
         }
     };
     // The web's own, which may be installed after this.

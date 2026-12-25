@@ -10,7 +10,7 @@
     var older = ['fs', 'path', 'os', 'child_process', 'crypto'];    // (not in the registry on every host)
 
     function installed() {
-        var names = Object.keys(M).filter(function(name) { return !/^__|^(websocket-server|http-serve|archive|mail|calendar)$|^bro/.test(name); });
+        var names = Object.keys(M).filter(function(name) { return !/^__|^(websocket-server|http-serve|archive|mail|calendar|better-sqlite3)$|^bro/.test(name); });
         older.forEach(function(name) { if (names.indexOf(name) < 0) names.push(name); });
         return names.sort();
     }

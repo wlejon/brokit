@@ -431,8 +431,12 @@
     // stderrFile, files that take the output, and stdio is then 'ignore'
     // unless it is given ('pipe' has the output instead of the files).
 
+    // 'ipc' in stdio is a channel to the child, which has to be brokit's too
+    // (node_ipc.js).
+
     function spawn(file, args, options) {
         var a = argumentsOf(file, args, options), stdio = a.options.stdio;
+        if (Array.isArray(stdio) && stdio.indexOf('ipc') >= 0) return globalThis.__brokit_node('__ipc').spawn(a.file, a.args, a.options);
         if ((stdio === undefined || stdio === null) && (a.options.stdoutFile || a.options.stderrFile)) stdio = 'ignore';
         var kinds = kindsOf(stdio);
         // The native side has pipes for all three or for none; with none, the
@@ -625,6 +629,7 @@
 
     globalThis.__brokit_child_process = {
         execSync: execSync, exec: exec, execFileSync: execFileSync, execFile: execFile, spawn: spawn, spawnSync: spawnSync,
+        fork: function fork(modulePath, args, options) { return globalThis.__brokit_node('__ipc').fork(modulePath, args, options); },
         get ChildProcess() { return classes().ChildProcess; }
     };
 })();

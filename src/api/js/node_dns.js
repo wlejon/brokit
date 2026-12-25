@@ -1,5 +1,7 @@
 // Node's `dns` and `dns/promises`, over the system's own resolver
-// (node_dns.cpp). setServers() is refused: the servers are the system's.
+// (node_dns.cpp), or for setServers() and a Resolver's, over questions of our
+// own to the servers named (node_dns_servers.js). lookup() is always the
+// system's.
 
 (function() {
     'use strict';
@@ -101,12 +103,41 @@
         }
     };
 
+    // Whose questions they are: the module's own, or a Resolver's.
+    function Asker(options) {
+        this.options = options;
+        this.servers = null;        // a Servers, once there is something to tell it
+        this.asking = new Set();    // the questions the system has
+    }
+    Asker.prototype.own = function() { return this.servers || (this.servers = new (node('__dns_servers'))(this.options)); };
+    // cb(code, records)
+    Asker.prototype.pose = function(hostname, type, cb) {
+        var asking = this.asking;
+        if (this.servers && this.servers.list) { this.servers.ask(hostname, type, cb); return; }
+        function give(code, records) {
+            if (!asking.delete(give)) return;       // (cancelled)
+            cb(code, records);
+        }
+        asking.add(give);
+        wait(globalThis.__brokit_dns_query(hostname, type), give);
+    };
+    Asker.prototype.cancel = function() {
+        if (this.servers) this.servers.cancel();
+        Array.from(this.asking).forEach(function(give) { node.tick(give, 'ECANCELLED'); });
+    };
+    Asker.prototype.getServers = function() {
+        return this.servers && this.servers.list ? this.servers.get() : globalThis.__brokit_dns_servers();
+    };
+
+    // resolve() and its like, for `asker`.
+    function resolversOf(asker) {
+
     function ask(type, hostname, options, cb) {
         if (typeof options === 'function') { cb = options; options = {}; }
         if (typeof hostname !== 'string') throw node.badArg('name', 'of type string', hostname);
         node.needFunction('callback', cb);
         var syscall = 'query' + type.charAt(0) + type.slice(1).toLowerCase();
-        wait(globalThis.__brokit_dns_query(hostname, type), function(code, records) {
+        asker.pose(hostname, type, function(code, records) {
             if (code) { cb(failure(syscall, code, hostname)); return; }
             if (options && options.ttl && (type === 'A' || type === 'AAAA')) {
                 cb(null, records.map(function(r) { return { address: r[0], ttl: Number(r[1]) }; }));
@@ -123,24 +154,6 @@
         if (type === 'ANY') { resolvers.resolveAny(hostname, cb); return; }
         if (!shapes[type]) throw node.badValue('rrtype', 'is invalid', type);
         ask(type, hostname, {}, cb);
-    }
-
-    // The name an address is asked for by: 4.3.2.1.in-addr.arpa.
-    function reverseName(ip) {
-        if (net.isIPv4(ip)) return ip.split('.').reverse().join('.') + '.in-addr.arpa';
-        var halves = ip.replace(/%.*$/, '').split('::').map(function(half) {
-            return half ? half.split(':').reduce(function(out, group) {
-                if (group.indexOf('.') < 0) return out.concat(group);
-                var b = group.split('.').map(Number);
-                return out.concat((b[0] * 256 + b[1]).toString(16), (b[2] * 256 + b[3]).toString(16));
-            }, []) : [];
-        });
-        var groups = halves[0];
-        if (halves.length > 1) {
-            while (groups.length + halves[1].length < 8) groups.push('0');
-            groups = groups.concat(halves[1]);
-        }
-        return groups.map(function(g) { return ('0000' + g).slice(-4); }).join('').split('').reverse().join('.') + '.ip6.arpa';
     }
 
     var resolvers = {
@@ -180,11 +193,31 @@
             });
         }
     };
+    return resolvers;
 
-    function getServers() { return globalThis.__brokit_dns_servers(); }
-    function setServers() {
-        throw node.error(Error, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', 'dns.setServers() is not supported: the servers asked are the system\'s');
     }
+
+    // The name an address is asked for by: 4.3.2.1.in-addr.arpa.
+    function reverseName(ip) {
+        if (net.isIPv4(ip)) return ip.split('.').reverse().join('.') + '.in-addr.arpa';
+        var halves = ip.replace(/%.*$/, '').split('::').map(function(half) {
+            return half ? half.split(':').reduce(function(out, group) {
+                if (group.indexOf('.') < 0) return out.concat(group);
+                var b = group.split('.').map(Number);
+                return out.concat((b[0] * 256 + b[1]).toString(16), (b[2] * 256 + b[3]).toString(16));
+            }, []) : [];
+        });
+        var groups = halves[0];
+        if (halves.length > 1) {
+            while (groups.length + halves[1].length < 8) groups.push('0');
+            groups = groups.concat(halves[1]);
+        }
+        return groups.map(function(g) { return ('0000' + g).slice(-4); }).join('').split('').reverse().join('.') + '.ip6.arpa';
+    }
+
+    var ours = new Asker(), resolvers = resolversOf(ours);
+    function getServers() { return ours.getServers(); }
+    function setServers(list) { ours.own().set(list); }
 
     // ── As promises ──────────────────────────────────────────────────────────
 
@@ -215,14 +248,32 @@
     Object.defineProperty(lookup, custom, { value: lookupPromise });
     Object.defineProperty(lookupService, custom, { value: lookupServicePromise });
 
-    // A Resolver's cancel() has nothing to stop: its answers still come.
-    function resolverClass(methods) {
-        function Resolver() { if (!(this instanceof Resolver)) return new Resolver(); }
-        Object.keys(methods).forEach(function(name) { Resolver.prototype[name] = methods[name]; });
-        Resolver.prototype.getServers = getServers;
-        Resolver.prototype.setServers = setServers;
-        Resolver.prototype.setLocalAddress = function() {};
-        Resolver.prototype.cancel = function() {};
+    // (`timeout` and `tries` are for servers of its own: the system has its way.)
+    function resolverClass(asPromise) {
+        function Resolver(options) {
+            if (!(this instanceof Resolver)) return new Resolver(options);
+            var asker = new Asker(options), own = resolversOf(asker);
+            Object.defineProperty(this, '_asker', { value: asker });
+            Object.defineProperty(this, '_ways', { value: own });
+        }
+        Object.keys(resolvers).forEach(function(name) {
+            Resolver.prototype[name] = function() {
+                return (asPromise ? promised(this._ways[name]) : this._ways[name]).apply(null, arguments);
+            };
+        });
+        Resolver.prototype.getServers = function() { return this._asker.getServers(); };
+        Resolver.prototype.setServers = function(list) { this._asker.own().set(list); };
+        Resolver.prototype.cancel = function() { this._asker.cancel(); };
+        // (Where questions to servers of its own are asked from.)
+        Resolver.prototype.setLocalAddress = function(ipv4, ipv6) {
+            var local = this._asker.own().local;
+            [ipv4, ipv6].forEach(function(address) {
+                if (address === undefined) return;
+                var family = net.isIP(address);
+                if (!family) throw node.error(TypeError, 'ERR_INVALID_IP_ADDRESS', 'Invalid IP address: ' + address);
+                local[family] = address;
+            });
+        };
         return Resolver;
     }
 
@@ -245,11 +296,11 @@
         }
     };
 
-    var promises = Object.assign({ lookup: lookupPromise, lookupService: lookupServicePromise }, common, codes), asPromises = {};
-    Object.keys(resolvers).forEach(function(name) { promises[name] = asPromises[name] = promised(resolvers[name]); });
-    promises.Resolver = resolverClass(asPromises);
+    var promises = Object.assign({ lookup: lookupPromise, lookupService: lookupServicePromise }, common, codes);
+    Object.keys(resolvers).forEach(function(name) { promises[name] = promised(resolvers[name]); });
+    promises.Resolver = resolverClass(true);
 
     M['dns/promises'] = promises;
-    M['dns'] = Object.assign({ lookup: lookup, lookupService: lookupService, Resolver: resolverClass(resolvers), promises: promises },
+    M['dns'] = Object.assign({ lookup: lookup, lookupService: lookupService, Resolver: resolverClass(false), promises: promises },
         resolvers, common, codes);
 })();

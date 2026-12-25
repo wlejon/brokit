@@ -18,6 +18,8 @@ void installNodeDnsNatives();        // node_dns.cpp
 void installCryptoKeyNatives();      // crypto_keys.cpp
 void installCalendarNatives();       // calendar_zone.cpp
 void installArchiveNatives();        // archive_js.cpp
+void installNodeIpcNatives();        // ipc_channel.cpp
+void installTlsSessionNatives();     // tls_session_js.cpp
 
 /// A dns question of this thread's is not answered yet: also part of what
 /// __brokit_net_has_pending answers. resetDns() forgets them (resetPageState).
@@ -30,5 +32,11 @@ bool stdinHasPending();
 
 /// Every AsyncLocalStorage frame of this thread forgotten (resetPageState).
 void resetAsyncContext();
+
+/// The channels to this thread's forked children let go (resetPageState).
+void resetIpc();
+
+/// This thread's TLS sessions and server credentials freed (resetPageState).
+void resetTlsSessions();
 
 } // namespace brokit::api

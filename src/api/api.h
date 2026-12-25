@@ -269,8 +269,8 @@ void installEventTarget();
 void installMessageChannel();
 void installBuffer();
 void installCompression();
-/// require('zlib') as Node's module: gzip, zlib, DEFLATE, Brotli and Zstandard
-/// (compress/stream.h). Requires installEvents and installBuffer; the http
+/// require('zlib') as Node's module: gzip, zlib, DEFLATE, Brotli and Zstandard,
+/// and also xz, bzip2 and lz4 (compress/stream.h). Requires installEvents and installBuffer; the http
 /// module's `decompress` option needs it.
 void installZlib();
 void installEvents();

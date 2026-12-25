@@ -242,4 +242,83 @@
         }
     };
     promises.constants = fs.constants;
+
+    // ── glob ─────────────────────────────────────────────────────────────────
+
+    // Every path below `cwd` that one of the patterns fits, and what `exclude`
+    // (patterns, or a function) does not. `list` reads a directory's entries.
+    function globbing(patterns, options) {
+        var path = globalThis.__brokit_path, o = options || {};
+        patterns = (Array.isArray(patterns) ? patterns : [patterns]).map(function(p) {
+            if (typeof p !== 'string') throw node.badArg('pattern', 'of type string or an instance of Array', p);
+            return p.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+        });
+        var cwd = path.resolve(o.cwd === undefined ? '.' : toPath(o.cwd)), exclude = o.exclude;
+        var fits = function(name, list) { return list.some(function(p) { return path.matchesGlob(name, p); }); };
+        // Patterns with a root look from there; the others from cwd. Each start
+        // is as deep as a pattern is plain, so that no more is read than needed.
+        var starts = Object.create(null);
+        patterns.forEach(function(p) {
+            var parts = p.split('/'), plain = [];
+            while (parts.length > 1 && !/[*?[\]{}()!+@]/.test(parts[0])) plain.push(parts.shift());
+            var from = plain.join('/') + (plain.length === 1 && (plain[0] === '' || /:$/.test(plain[0])) ? '/' : '');
+            (starts[from] || (starts[from] = [])).push({ pattern: parts.join('/'), deep: parts.indexOf('**') >= 0 ? Infinity : parts.length });
+        });
+        return {
+            starts: Object.keys(starts), withFileTypes: !!o.withFileTypes, seen: new Set(),
+            real: function(start, dir) { return path.resolve(cwd, start ? start.replace(/\/$/, '') + '/' + dir : dir || '.'); },
+            // What of a directory's entries is wanted: [[path], [directory to look in]].
+            sort: function(start, dir, entries) {
+                var found = [], inside = [], self = this, rules = starts[start];
+                entries.forEach(function(entry) {
+                    var below = dir ? dir + '/' + entry.name : entry.name, whole = start ? start.replace(/\/$/, '') + '/' + below : below;
+                    var shown = whole.split('/').join(path.sep);
+                    if (typeof exclude === 'function' ? exclude(self.withFileTypes ? entry : shown) : Array.isArray(exclude) && fits(whole, exclude)) return;
+                    if (fits(below, rules.map(function(r) { return r.pattern; })) && !self.seen.has(whole)) {
+                        self.seen.add(whole);
+                        found.push(self.withFileTypes ? entry : shown);
+                    }
+                    if (entry.isDirectory() && rules.some(function(r) { return r.deep > below.split('/').length; })) inside.push(below);
+                });
+                return [found, inside];
+            }
+        };
+    }
+    fs.globSync = function(patterns, options) {
+        var g = globbing(patterns, options), out = [];
+        g.starts.forEach(function(start) {
+            (function walk(dir) {
+                var entries;
+                try { entries = fs.readdirSync(g.real(start, dir),{ withFileTypes: true }); } catch (e) { return; }
+                var got = g.sort(start, dir, entries);
+                out = out.concat(got[0]);
+                got[1].forEach(walk);
+            })('');
+        });
+        return out;
+    };
+    promises.glob = function(patterns, options) {
+        var g = globbing(patterns, options);
+        return (async function*() {
+            for (var i = 0; i < g.starts.length; i++) {
+                var start = g.starts[i], todo = [''];
+                while (todo.length) {
+                    var dir = todo.shift(), entries;
+                    try { entries = await promises.readdir(g.real(start, dir),{ withFileTypes: true }); } catch (e) { continue; }
+                    var got = g.sort(start, dir, entries);
+                    for (var k = 0; k < got[0].length; k++) yield got[0][k];
+                    todo = got[1].concat(todo);
+                }
+            }
+        })();
+    };
+    fs.glob = function(patterns, options, cb) {
+        if (typeof options === 'function') { cb = options; options = undefined; }
+        node.needFunction('callback', cb);
+        attempt(async function() {
+            var out = [];
+            for await (var name of promises.glob(patterns, options)) out.push(name);
+            return out;
+        }).then(function(v) { node.tick(cb, null, v); }, function(err) { node.tick(cb, err); });
+    };
 })();

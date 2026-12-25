@@ -88,19 +88,25 @@
         options = options || {};
         // (A client that has sent its end still reads its answer.)
         net.Server.call(this, { allowHalfOpen: true });
-        this._IncomingMessage = options.IncomingMessage || http.IncomingMessage;
-        this._ServerResponse = options.ServerResponse || ServerResponse;
-        this.timeout = 0;
-        this.keepAliveTimeout = options.keepAliveTimeout === undefined ? 5000 : options.keepAliveTimeout;
-        this.requestTimeout = options.requestTimeout === undefined ? 300000 : options.requestTimeout;
-        this.headersTimeout = options.headersTimeout === undefined ? 60000 : options.headersTimeout;
-        this.maxHeadersCount = null;
-        this.maxRequestsPerSocket = 0;
-        this._stopping = false;
-        if (typeof requestListener === 'function') this.on('request', requestListener);
+        setUp(this, options, requestListener);
         this.on('connection', serve);
     }
     node.inherits(Server, net.Server);
+
+    // What serve() below finds on its server, be it this one or https's.
+    function setUp(server, options, requestListener) {
+        server._IncomingMessage = options.IncomingMessage || http.IncomingMessage;
+        server._ServerResponse = options.ServerResponse || ServerResponse;
+        server.timeout = 0;
+        server.keepAliveTimeout = options.keepAliveTimeout === undefined ? 5000 : options.keepAliveTimeout;
+        server.requestTimeout = options.requestTimeout === undefined ? 300000 : options.requestTimeout;
+        server.headersTimeout = options.headersTimeout === undefined ? 60000 : options.headersTimeout;
+        server.maxHeadersCount = null;
+        server.maxRequestsPerSocket = 0;
+        server._stopping = false;
+        if (typeof requestListener === 'function') server.on('request', requestListener);
+    }
+    shared.serving = { setUp: setUp, serve: serve };
 
     Server.prototype.setTimeout = function(ms, cb) {
         if (typeof ms === 'function') { cb = ms; ms = 0; }

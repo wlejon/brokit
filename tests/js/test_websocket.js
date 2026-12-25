@@ -69,6 +69,14 @@ assert(threw, 'send while CONNECTING throws');
 // Close the test socket to prevent it hanging in curl_multi
 ws.close();
 
+// ── bufferedAmount counts what is sent after close() ─────────────────────
+ws.send('h\u00e9');
+assertEqual(ws.bufferedAmount, 3, 'text counts in UTF-8');
+ws.send(new Uint8Array(4));
+ws.send(new ArrayBuffer(2));
+ws.send(new Blob(['abc']));
+assertEqual(ws.bufferedAmount, 12, 'buffers and Blobs too');
+
 // ── Secure WebSocket (wss://) instance properties ────────────────────────
 var wss = new WebSocket('wss://127.0.0.1:1/nope');
 assertEqual(wss.url, 'wss://127.0.0.1:1/nope', 'wss url property');

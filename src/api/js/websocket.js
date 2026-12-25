@@ -15,6 +15,14 @@
         }
     }
 
+    // The bytes a message of `data` holds.
+    function byteCount(data) {
+        if (data instanceof ArrayBuffer || ArrayBuffer.isView(data) ||
+            (typeof SharedArrayBuffer !== 'undefined' && data instanceof SharedArrayBuffer)) return data.byteLength;
+        if (typeof Blob !== 'undefined' && data instanceof Blob) return data.size;
+        return new TextEncoder().encode(String(data)).length;
+    }
+
     function WebSocket(url, protocols) {
         if (!(this instanceof WebSocket))
             throw new TypeError("Failed to construct 'WebSocket': use 'new'");
@@ -38,6 +46,7 @@
         this._onerror = null;
         this._listeners = {};
         this._id = -1;
+        this._unsent = 0;   // bytes that never go: left at the close, or sent after it
 
         // Normalize protocols
         var protoStr = '';
@@ -98,9 +107,10 @@
     WebSocket.prototype.CLOSED = CLOSED;
 
     Object.defineProperties(WebSocket.prototype, {
-        /** Bytes sent that the network has not taken yet. */
+        /** Bytes sent that the network has not taken yet. What a closed socket
+            did not send stays in it, and what is sent after close() adds to it. */
         bufferedAmount: {
-            get: function() { return globalThis.__brokit_ws_buffered(this._id); }
+            get: function() { return globalThis.__brokit_ws_buffered(this._id) + this._unsent; }
         },
         onopen: {
             get: function() { return this._onopen; },
@@ -147,7 +157,10 @@
         if (this.readyState === CONNECTING) {
             throw new DOMException('WebSocket is not open', 'InvalidStateError');
         }
-        if (this.readyState !== OPEN) return;
+        if (this.readyState !== OPEN) {
+            this._unsent += byteCount(data);
+            return;
+        }
 
         var binary = false;
         var toSend = data;
@@ -224,6 +237,7 @@
             } else if (msg.type === 'close') {
                 this.readyState = CLOSED;
                 this._id = -1;
+                this._unsent += msg.unsent;
                 var closeEvent = {
                     type: 'close',
                     code: msg.code || 1000,

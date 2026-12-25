@@ -1,8 +1,7 @@
 // WebSocketServer — RFC 6455 server on top of the `net` module's TCP listener.
 //
-// The browser-side WebSocket client (websocket.js) rides libcurl's frame codec
-// in C; that codec is client-only (curl cannot accept), so the server carries
-// its own compact framing here in JS. Delivered connections mirror the client
+// The browser-side WebSocket client (websocket.js) has its framing in C++
+// (websocket_frames.cpp), a client's only: the server's is here. Delivered connections mirror the client
 // object's surface: readyState / send() / close() / onopen-onmessage-onclose-
 // onerror / addEventListener / binaryType.
 //
@@ -146,6 +145,7 @@
         this._fragData = null;
         this._fragPacked = false;  // it is compressed
         this._deflate = null;      // permessage-deflate's codec, where it was agreed to
+        this._failed = false;
         this._closeSent = false;
         this._closeRcvd = false;
         this._closeCode = 0;
@@ -259,7 +259,9 @@
     ServerWebSocket.prototype._fail = function(code, reason) {
         // Protocol failure (RFC 6455 §7.1.7 "Fail the WebSocket Connection"):
         // send a close frame, then drop the TCP immediately — do not wait for
-        // the peer's echo.
+        // the peer's echo. Nothing it sent after that is looked at.
+        this._failed = true;
+        this._recvBuf = null;
         var ev = { type: 'error', message: reason };
         if (this._onerror) hand(this._onerror, this, ev);
         this._dispatch(ev);
@@ -352,6 +354,7 @@
 
     // Feed raw TCP bytes; parse as many complete frames as available.
     ServerWebSocket.prototype._feed = function(chunk) {
+        if (this._failed) return;
         this._recvBuf = concatBytes(this._recvBuf, chunk);
 
         for (;;) {

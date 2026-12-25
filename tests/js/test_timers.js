@@ -45,6 +45,21 @@ __brokit_tick_timers(now + 35);
 clearInterval(intId);
 assert(count >= 2, 'setInterval fires multiple times: count=' + count);
 
+// A delay is a number however it is written, and never negative
+var order = [];
+var realNow = __brokit_now;
+__brokit_now = function() { return 1000; };
+setTimeout(function() { order.push('text'); }, '20');
+setTimeout(function() { order.push('nan'); }, 'soon');
+setTimeout(function() { order.push('negative'); }, -50);
+__brokit_tick_timers(1000);
+assert(order.join() === 'nan,negative', 'no number, or a negative one, is 0: ' + order);
+__brokit_tick_timers(1019);
+assert(order.length === 2, "'20' is not due after 19 ms");
+__brokit_tick_timers(1020);
+assert(order.join() === 'nan,negative,text', "'20' is 20 ms: " + order);
+__brokit_now = realNow;
+
 // Test clearTimeout prevents firing
 var didFire = false;
 var toCancel = setTimeout(function() { didFire = true; }, 50);
