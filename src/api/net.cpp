@@ -482,7 +482,8 @@ static bronze::Value js_net_udp_bind(bronze::Value, std::span<const bronze::Valu
 }
 
 // ---------------------------------------------------------------------------
-// __brokit_net_udp_send(id, data, port, host) → bool
+// __brokit_net_udp_send(id, data, port, host) → bool, or 'ENOTFOUND' when host
+// is no host's name
 // ---------------------------------------------------------------------------
 static bronze::Value js_net_udp_send(bronze::Value, std::span<const bronze::Value> args)
 {
@@ -506,10 +507,7 @@ static bronze::Value js_net_udp_send(bronze::Value, std::span<const bronze::Valu
     std::string err;
     addrinfo* res = resolveAddresses(host, port, h->ipv6 ? AF_INET6 : AF_INET,
                                      SOCK_DGRAM, false, err);
-    if (!res) {
-        failHandle(h, "udp send resolve: " + err);
-        return ev::fromBool(false);
-    }
+    if (!res) return ev::fromUtf8("ENOTFOUND");
     int n = ::sendto(h->fd, reinterpret_cast<const char*>(bytes.data()),
                      static_cast<int>(bytes.size()), 0, res->ai_addr,
                      static_cast<socklen_t>(res->ai_addrlen));

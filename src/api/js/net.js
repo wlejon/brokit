@@ -34,6 +34,15 @@
         return e;
     };
 
+    // The error of a name that is no host's, as dns.lookup gives it (dgram.js too).
+    var unknownName = globalThis.__brokit_net_unknown_name = function(e, host) {
+        e.message = 'getaddrinfo ENOTFOUND ' + host;
+        e.errno = -3008;
+        e.syscall = 'getaddrinfo';
+        e.hostname = host;
+        return e;
+    };
+
     globalThis.__brokit_net_register = function(id, fn) {
         // (What a socket tells is told in the AsyncLocalStorage of its opener.)
         var bind = globalThis.__brokit_async_bind;
@@ -179,6 +188,8 @@
             var err = ev.failures ? unreached(ev.failures) : globalThis.__brokit_net_error(ev);
             if (ev.failures) {
                 this._refreshInfo();
+            } else if (this.connecting && ev.code === 'ENOTFOUND') {
+                unknownName(err, this._host);
             } else if (this.connecting && ev.code && !ev.name) {
                 err.syscall = 'connect';
                 err.address = this._host;
@@ -320,9 +331,7 @@
             var wrong = list.filter(function(a) { return !isIP(a.address); })[0];
             if (!err && wrong) err = node.error(TypeError, 'ERR_INVALID_IP_ADDRESS', 'Invalid IP address: ' + wrong.address);
             if (!err && !list.length) {
-                err = node.error(Error, 'ENOTFOUND', 'getaddrinfo ENOTFOUND ' + sock._host);
-                err.syscall = 'getaddrinfo';
-                err.hostname = sock._host;
+                err = unknownName(node.error(Error, 'ENOTFOUND', ''), sock._host);
             }
             if (sock.destroyed) return;
             if (err) node.tick(function() { sock.destroy(err); });
@@ -344,7 +353,7 @@
             return globalThis.__brokit_net_tcp_connect(this._host, this._port, only === 4 || only === 6 ? only : 0, apartOf(options),
                 options.localAddress || undefined, options.localPort || 0, addresses && addresses.join(','));
         } catch (e) {
-            if (e.code === 'ENOTFOUND') { e.syscall = 'getaddrinfo'; e.hostname = this._host; }
+            if (e.code === 'ENOTFOUND') unknownName(e, this._host);
             throw e;
         }
     };
@@ -419,11 +428,7 @@
     // What listen() failed with, as Node says it.
     function notListening(e, host, port) {
         host = host || '127.0.0.1';
-        if (e.code === 'ENOTFOUND') {
-            e.syscall = 'getaddrinfo';
-            e.hostname = host;
-            return e;
-        }
+        if (e.code === 'ENOTFOUND') return unknownName(e, host);
         e.message = 'listen ' + (e.code ? e.code + ': ' : '') + (kWhyNot[e.code] || e.message) + ' ' + host + ':' + port;
         e.syscall = 'listen';
         e.address = host;

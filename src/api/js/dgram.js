@@ -164,6 +164,14 @@
         if (address !== undefined && address !== null && typeof address !== 'string') throw node.badArg('address', 'of type string', address);
 
         var ok = globalThis.__brokit_net_udp_send(this._id, bytes, port, address || (this.type === 'udp6' ? '::1' : '127.0.0.1'));
+        if (ok === 'ENOTFOUND') {
+            var self = this, unknown = globalThis.__brokit_net_unknown_name(node.error(Error, 'ENOTFOUND', ''), address);
+            node.tick(function() {
+                if (cb) cb(unknown);
+                else self.emit('error', unknown);
+            });
+            return;
+        }
         if (cb) node.tick(function() {
             if (ok) cb(null, bytes.length);
             else cb(node.error(Error, 'ENOBUFS', 'send ENOBUFS ' + address + ':' + port));

@@ -111,6 +111,13 @@ test.mock.timers.reset();
     assert(local.some((a) => a.address === '127.0.0.1' || a.address === '::1'), 'localhost');
     const none = await dns.promises.lookup('no-such-host.invalid').catch((e) => e);
     assertEqual([none.syscall, none.hostname], ['getaddrinfo', 'no-such-host.invalid'], 'a name there is not');
+    const said = (from) => new Promise((resolve) => from.on('error', (e) =>
+        resolve([e.code, e.errno, e.syscall, e.hostname, e.address, e.port, e.message])));
+    const host = 'no-such-host.invalid', is = ['ENOTFOUND', -3008, 'getaddrinfo', host, undefined, undefined, 'getaddrinfo ENOTFOUND ' + host];
+    assertEqual(await said(require('net').connect(81, host)), is, 'a socket to it says so');
+    assertEqual(await said(require('tls').connect({ port: 443, host })), is, 'so does one over TLS');
+    assertEqual(await said(require('http').get('http://' + host + '/')), is, 'http.get()');
+    assertEqual(await said(require('https').get('https://' + host + '/')), is, 'https.get()');
 
     while (!events.some((e) => e.type === 'test:summary')) await new Promise((resolve) => setTimeout(resolve, 5));
     assertEqual(order.join(), 'before,each,one,each,each,sub,two,after', 'hooks and tests in order');

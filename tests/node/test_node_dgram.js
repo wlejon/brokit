@@ -42,6 +42,11 @@ assertEqual(thrown(() => dgram.createSocket('udp5')).code, 'ERR_SOCKET_BAD_TYPE'
     from.send(['one ', new Uint8Array([50])], port);
     assertEqual((await got)[0].toString(), 'one 2', 'a list');
 
+    const lost = await new Promise((resolve) => from.send('x', port, 'no-such-host.invalid', resolve));
+    assertEqual([lost.code, lost.syscall, lost.hostname], ['ENOTFOUND', 'getaddrinfo', 'no-such-host.invalid'], 'a name there is not');
+    from.send('x', port, 'no-such-host.invalid');
+    assertEqual((await once(from, 'error'))[0].hostname, 'no-such-host.invalid', "which is an 'error' with no callback");
+
     // ── Connected ──
     assertEqual(thrown(() => from.remoteAddress()).code, 'ERR_SOCKET_DGRAM_NOT_CONNECTED', 'not connected yet');
     from.connect(port);
