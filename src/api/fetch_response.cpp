@@ -26,29 +26,37 @@ void addFetchBasePath(const std::string& path)
 }
 
 // ---------------------------------------------------------------------------
-// Helpers backed by JS factories from fetch_helpers.js
+// The Response, made by fetch_helpers.js
 // ---------------------------------------------------------------------------
-// `args` must be current at the call; they are rooted before the lookups
-// below allocate.
-bronze::Value callInternal(const char* fnName, std::span<const bronze::Value> args)
+bronze::Value buildResponse(int status, const std::string& statusText, const std::string& url,
+                            const std::vector<std::string>& headers,
+                            std::optional<std::span<const uint8_t>> bytes, int streamId)
 {
-    std::vector<ev::Persistent> roots;
-    roots.reserve(args.size());
-    for (bronze::Value v : args) roots.emplace_back(v);
-
     ev::Persistent internals{ev::getGlobal("__brokit_fetch_internals")};
-    if (!ev::isObject(internals.get())) {
-        return ev::throwError("fetch: internals not installed");
+    if (!ev::isObject(internals.get())) return ev::throwError("fetch: internals not installed");
+    ev::Persistent make{ev::getProperty(internals.get(), "response")};
+    if (!ev::isFunction(make.get())) return ev::throwError("fetch: internals not installed");
+
+    std::vector<std::string> pairs;  // name, value, ...
+    for (const std::string& line : headers) {
+        const size_t colon = line.find(':');
+        if (colon == std::string::npos) continue;
+        std::string name = line.substr(0, colon);
+        for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        const size_t from = line.find_first_not_of(" \t", colon + 1);
+        const size_t to = line.find_last_not_of(" \t");
+        pairs.push_back(std::move(name));
+        pairs.push_back(from == std::string::npos ? std::string() : line.substr(from, to - from + 1));
     }
-    ev::Persistent fn{ev::getProperty(internals.get(), fnName)};
-    if (!ev::isFunction(fn.get())) {
-        return ev::throwError(std::string("fetch: missing internal helper '") + fnName + "'");
-    }
-    std::vector<bronze::Value> current;
-    current.reserve(roots.size());
-    for (const ev::Persistent& r : roots) current.push_back(r.get());
-    auto ret = ev::call(fn.get(), ev::undefined(), current);
-    return ret.value;
+
+    ObjectBuilder parts;
+    parts.set("status", static_cast<double>(status));
+    parts.set("statusText", statusText);
+    parts.set("url", url);
+    parts.set("headers", hostArrayOf(pairs.size(), [&](size_t i) { return ev::fromUtf8(pairs[i]); }));
+    if (bytes) parts.set("bytes", ev::createArrayBuffer(*bytes));
+    if (streamId >= 0) parts.set("streamId", static_cast<double>(streamId));
+    return ev::call(make.get(), ev::undefined(), std::array<bronze::Value, 1>{parts.build()}).value;
 }
 
 // ---------------------------------------------------------------------------
@@ -198,25 +206,6 @@ std::string resolveLocalPath(const std::string& url)
     return first.empty() ? clean : first;
 }
 
-// Build a Headers-like JS object from a flat header list ("name: value" lines).
-bronze::Value buildHeaders(const std::vector<std::string>& headers)
-{
-    ObjectBuilder hdrs;
-    for (auto& h : headers) {
-        auto colon = h.find(':');
-        if (colon != std::string::npos) {
-            std::string name = h.substr(0, colon);
-            std::string value = h.substr(colon + 1);
-            while (!value.empty() && value[0] == ' ') value.erase(0, 1);
-            for (auto& c : name) c = static_cast<char>(tolower(c));
-            hdrs.set(name, value);
-        }
-    }
-
-    bronze::Value hdrsVal = hdrs.build();
-    return callInternal("headers", std::array<bronze::Value, 1>{hdrsVal});
-}
-
 // Build a Response for a data: URL — RFC 2397.
 bronze::Value buildDataUrlResponse(const std::string& url)
 {
@@ -294,21 +283,9 @@ bronze::Value buildDataUrlResponse(const std::string& url)
         }
     }
 
-    std::vector<std::string> headerLines = {
-        "content-type: " + mime,
-        "content-length: " + std::to_string(data.size()),
-    };
-
-    ObjectBuilder resp;
-    resp.set("status", 200.0);
-    resp.set("statusText", "OK");
-    resp.set("ok", true);
-    resp.set("url", url);
-    resp.set("headers", buildHeaders(headerLines));
-    resp.set("__body", ev::createArrayBuffer(std::span<const uint8_t>(data.data(), data.size())));
-
-    callInternal("applyFileBody", std::array<bronze::Value, 1>{resp.build()});
-    return resp.build();  // re-read from the builder's root: the call allocated
+    return buildResponse(200, "OK", url,
+                         {"content-type: " + mime, "content-length: " + std::to_string(data.size())},
+                         std::span<const uint8_t>(data));
 }
 
 // Build a Response for a blob: URL from the URL.createObjectURL registry.
@@ -316,19 +293,8 @@ bronze::Value buildDataUrlResponse(const std::string& url)
 bronze::Value buildBlobUrlResponse(const std::string& url, bool* found)
 {
     bronze::Value blob = ev::undefined();
-    if (!blobByObjectURL(url, &blob)) {
-        *found = false;
-        ObjectBuilder resp;
-        resp.set("status", 404.0);
-        resp.set("statusText", "Not Found");
-        resp.set("ok", false);
-        resp.set("url", url);
-        resp.set("headers", buildHeaders({}));
-        resp.set("__body", ev::createArrayBuffer(std::span<const uint8_t>()));
-        callInternal("applyFileBody", std::array<bronze::Value, 1>{resp.build()});
-        return resp.build();
-    }
-    *found = true;
+    *found = blobByObjectURL(url, &blob);
+    if (!*found) return ev::undefined();
 
     // The bytes live in the Blob's own C++ storage, which no collection moves,
     // so the span stays valid across the allocations below.
@@ -340,47 +306,19 @@ bronze::Value buildBlobUrlResponse(const std::string& url, bool* found)
     std::vector<std::string> headerLines;
     if (!type.empty()) headerLines.push_back("content-type: " + type);
     headerLines.push_back("content-length: " + std::to_string(len));
-
-    ObjectBuilder resp;
-    resp.set("status", 200.0);
-    resp.set("statusText", "OK");
-    resp.set("ok", true);
-    resp.set("url", url);
-    resp.set("headers", buildHeaders(headerLines));
-    resp.set("__body", ev::createArrayBuffer(std::span<const uint8_t>(data, len)));
-
-    callInternal("applyFileBody", std::array<bronze::Value, 1>{resp.build()});
-    return resp.build();  // re-read from the builder's root: the call allocated
+    ev::Persistent keep{blob};  // its bytes are read in the call
+    return buildResponse(200, "OK", url, headerLines, std::span<const uint8_t>(data, len));
 }
 
 // Build a Response for a local file read
 bronze::Value buildFileResponse(const std::string& url, const std::string& resolvedPath)
 {
     std::ifstream file(resolvedPath, std::ios::in | std::ios::binary | std::ios::ate);
-    if (!file) {
-        ObjectBuilder resp;
-        resp.set("status", 404.0);
-        resp.set("statusText", "Not Found");
-        resp.set("ok", false);
-        resp.set("url", url);
-        resp.set("headers", buildHeaders({}));
-
-        callInternal("applyNotFoundBody", std::array<bronze::Value, 1>{resp.build()});
-        return resp.build();
-    }
+    if (!file) return buildResponse(404, "Not Found", url, {}, std::nullopt);
 
     auto size = file.tellg();
     constexpr std::streamoff kMaxFileResponseBytes = 256 * 1024 * 1024;
-    if (size < 0 || size > kMaxFileResponseBytes) {
-        ObjectBuilder resp;
-        resp.set("status", 404.0);
-        resp.set("statusText", "Not Found");
-        resp.set("ok", false);
-        resp.set("url", url);
-        resp.set("headers", buildHeaders({}));
-        callInternal("applyNotFoundBody", std::array<bronze::Value, 1>{resp.build()});
-        return resp.build();
-    }
+    if (size < 0 || size > kMaxFileResponseBytes) return buildResponse(404, "Not Found", url, {}, std::nullopt);
     file.seekg(0, std::ios::beg);
     std::vector<uint8_t> data(static_cast<size_t>(size));
     if (size > 0) {
@@ -389,21 +327,9 @@ bronze::Value buildFileResponse(const std::string& url, const std::string& resol
     }
 
     std::string mime = detectMimeType(resolvedPath);
-    std::vector<std::string> headerLines = {
-        "content-type: " + mime,
-        "content-length: " + std::to_string(data.size()),
-    };
-
-    ObjectBuilder resp;
-    resp.set("status", 200.0);
-    resp.set("statusText", "OK");
-    resp.set("ok", true);
-    resp.set("url", url);
-    resp.set("headers", buildHeaders(headerLines));
-    resp.set("__body", ev::createArrayBuffer(std::span<const uint8_t>(data.data(), data.size())));
-
-    callInternal("applyFileBody", std::array<bronze::Value, 1>{resp.build()});
-    return resp.build();  // re-read from the builder's root: the call allocated
+    return buildResponse(200, "OK", url,
+                         {"content-type: " + mime, "content-length: " + std::to_string(data.size())},
+                         std::span<const uint8_t>(data));
 }
 
 } // namespace brokit::api

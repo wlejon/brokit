@@ -70,7 +70,13 @@
             } else {
                 delete _timers[id];
             }
-            try { t.fn.apply(null, t.args); } catch(e) { console.error('Timer error:', e); }
+            try {
+                t.fn.apply(null, t.args);
+            } catch (e) {
+                // The page's error event, where the host has one.
+                if (typeof globalThis.reportError === 'function') globalThis.reportError(e);
+                else console.error('Timer error:', e);
+            }
         }
         return _nextDue(now);
     };

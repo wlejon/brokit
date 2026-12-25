@@ -1,999 +1,832 @@
+// IndexedDB: requests, transactions, databases and the factory, over the store
+// in indexeddb.cpp. Object stores, indexes, cursors and key ranges are
+// indexeddb_store.js.
+//
+// TURNS. Everything that happens later (a request's event, a commit, an open's
+// next step) is one step() of the pump: a task of its own, a microtask
+// checkpoint after it. A transaction is active in the script that made it and
+// in its requests' events, until that checkpoint; with no request left then,
+// it commits.
+//
+// ORDER. A transaction waits for the earlier ones whose stores it shares when
+// either writes, and a writer for any other writer of the database.
 (function() {
     'use strict';
-    var stored = globalThis.__brokitPlatformObjects || JSON;  // JSON that keeps platform objects (structuredclone.js)
-    // ── IDBKeyRange ──────────────────────────────────────────────────────────
 
-    function cmpKeys(a, b) {
-        if (typeof a === 'number' && typeof b === 'number') {
-            return a < b ? -1 : (a > b ? 1 : 0);
-        }
-        var sa = String(a);
-        var sb = String(b);
-        return sa < sb ? -1 : (sa > sb ? 1 : 0);
+    const g = globalThis;
+    const N = g.__brokit_idb;
+
+    const requests = new WeakMap();
+    const transactions = new WeakMap();
+    const databases = new WeakMap();
+    const targets = new WeakMap();      // event target -> its listeners
+    const construction = {};            // what a constructor must be handed
+
+    const domError = (name, message) => new g.DOMException(message, name);
+    function own(map, object) {
+        const s = map.get(object);
+        if (!s) throw new TypeError('Illegal invocation');
+        return s;
+    }
+    function illegal(key) {
+        if (key !== construction) throw new TypeError('Illegal constructor');
+    }
+    function tag(Class, name) {
+        Object.defineProperty(Class.prototype, Symbol.toStringTag, { value: name, configurable: true });
+    }
+    // [EnforceRange] unsigned long, or long long.
+    function enforce(value, most, what) {
+        const n = Math.trunc(Number(value));
+        if (!Number.isFinite(n) || n < 0 || n > most) throw new TypeError(what + ' is out of range');
+        return n + 0;
     }
 
-    function IDBKeyRange(lower, upper, lowerOpen, upperOpen) {
-        this.lower = lower;
-        this.upper = upper;
-        this.lowerOpen = !!lowerOpen;
-        this.upperOpen = !!upperOpen;
-    }
+    // ---- names -------------------------------------------------------------------
 
-    IDBKeyRange.only = function(value) {
-        if (value === undefined) throw new TypeError('The parameter is not a valid key.');
-        return new IDBKeyRange(value, value, false, false);
-    };
-
-    IDBKeyRange.lowerBound = function(lower, open) {
-        if (lower === undefined) throw new TypeError('The parameter is not a valid key.');
-        return new IDBKeyRange(lower, undefined, !!open, true);
-    };
-
-    IDBKeyRange.upperBound = function(upper, open) {
-        if (upper === undefined) throw new TypeError('The parameter is not a valid key.');
-        return new IDBKeyRange(undefined, upper, true, !!open);
-    };
-
-    IDBKeyRange.bound = function(lower, upper, lowerOpen, upperOpen) {
-        if (lower === undefined || upper === undefined) {
-            throw new TypeError('The parameter is not a valid key.');
-        }
-        return new IDBKeyRange(lower, upper, !!lowerOpen, !!upperOpen);
-    };
-
-    IDBKeyRange.prototype.includes = function(key) {
-        if (key === undefined) return false;
-        if (this.lower !== undefined) {
-            var c = cmpKeys(key, this.lower);
-            if (this.lowerOpen ? c <= 0 : c < 0) return false;
-        }
-        if (this.upper !== undefined) {
-            var c2 = cmpKeys(key, this.upper);
-            if (this.upperOpen ? c2 >= 0 : c2 > 0) return false;
-        }
-        return true;
-    };
-
-    function _matchKey(query, val) {
-        if (query === undefined || query === null) return true;
-        if (query instanceof IDBKeyRange) return query.includes(val);
-        return val === query || String(val) === String(query);
-    }
-
-    // ── IDBCursor ────────────────────────────────────────────────────────────
-
-    function IDBCursor(source, direction, request, items, isIndex) {
-        this.source = source;
-        this.direction = direction || 'next';
-        this.request = request;
-        this._items = items;
-        this._index = 0;
-        this._isIndex = !!isIndex;
-        this._updatePos();
-    }
-
-    IDBCursor.prototype._updatePos = function() {
-        if (this._index < this._items.length) {
-            var item = this._items[this._index];
-            this.key = item.key;
-            this.primaryKey = item.primaryKey;
-        } else {
-            this.key = undefined;
-            this.primaryKey = undefined;
-        }
-    };
-
-    IDBCursor.prototype.continue = function(key) {
-        var cursor = this;
-        var req = cursor.request;
-        req.readyState = 'pending';
-        queueMicrotask(function() {
-            if (key !== undefined) {
-                while (cursor._index < cursor._items.length) {
-                    cursor._index++;
-                    if (cursor._index < cursor._items.length) {
-                        var k = cursor._items[cursor._index].key;
-                        var cmp = cmpKeys(k, key);
-                        if (cursor.direction.indexOf('prev') === 0 ? cmp <= 0 : cmp >= 0) break;
-                    }
-                }
-            } else {
-                cursor._index++;
+    class DOMStringList {
+        #names;
+        constructor(key, names) {
+            illegal(key);
+            this.#names = names;
+            for (let i = 0; i < names.length; i++) {
+                Object.defineProperty(this, i, { value: names[i], enumerable: true, configurable: true });
             }
-            if (cursor._index < cursor._items.length) {
-                cursor._updatePos();
-                req._resolve(cursor);
-            } else {
-                req._resolve(null);
-            }
-        });
-    };
-
-    IDBCursor.prototype.advance = function(count) {
-        if (typeof count !== 'number' || count <= 0) throw new TypeError('Count must be a positive number');
-        var cursor = this;
-        var req = cursor.request;
-        req.readyState = 'pending';
-        queueMicrotask(function() {
-            cursor._index += count;
-            if (cursor._index < cursor._items.length) {
-                cursor._updatePos();
-                req._resolve(cursor);
-            } else {
-                req._resolve(null);
-            }
-        });
-    };
-
-    IDBCursor.prototype.update = function(value) {
-        if (!this.source || this._index >= this._items.length) {
-            throw new DOMException('The cursor is not positioned on a record', 'InvalidStateError');
         }
-        var store = this._isIndex ? this.source.objectStore : this.source;
-        return store.put(value, this.primaryKey);
-    };
-
-    IDBCursor.prototype.delete = function() {
-        if (!this.source || this._index >= this._items.length) {
-            throw new DOMException('The cursor is not positioned on a record', 'InvalidStateError');
+        get length() { return this.#names.length; }
+        item(index) {
+            const i = index >>> 0;
+            return i < this.#names.length ? this.#names[i] : null;
         }
-        var store = this._isIndex ? this.source.objectStore : this.source;
-        return store.delete(this.primaryKey);
-    };
-
-    // ── IDBCursorWithValue ───────────────────────────────────────────────────
-
-    function IDBCursorWithValue(source, direction, request, items, isIndex) {
-        IDBCursor.call(this, source, direction, request, items, isIndex);
+        contains(name) { return this.#names.includes(String(name)); }
     }
-    IDBCursorWithValue.prototype = Object.create(IDBCursor.prototype);
-    IDBCursorWithValue.prototype.constructor = IDBCursorWithValue;
-
-    Object.defineProperty(IDBCursorWithValue.prototype, 'value', {
-        get: function() {
-            if (this._index < this._items.length) {
-                return this._items[this._index].value;
-            }
-            return undefined;
-        }
+    Object.defineProperty(DOMStringList.prototype, Symbol.iterator, {
+        value: Array.prototype[Symbol.iterator], writable: true, configurable: true,
     });
+    tag(DOMStringList, 'DOMStringList');
+    const nameList = (names) => new DOMStringList(construction, names.slice().sort());
 
-    // ── IDBRequest ───────────────────────────────────────────────────────────
+    // ---- events --------------------------------------------------------------------
+    //
+    // A request's event goes on to its transaction and that one's database, and
+    // a handler that throws aborts the transaction: what EventTarget's own
+    // dispatch, which has one target, does not do.
 
-    function IDBRequest() {
-        this.result = undefined;
-        this.error = null;
-        this.source = null;
-        this.transaction = null;
-        this.readyState = 'pending';
-        this.onsuccess = null;
-        this.onerror = null;
+    const STOPPED = 1 << 8, STOPPED_NOW = 1 << 9, DISPATCHING = 1 << 2, PASSIVE = 1, TRUSTED = 2;
+
+    function pathOf(target) {
+        const r = requests.get(target);
+        if (r) return r.open || !r.transaction ? [target] : [target, r.transaction, transactions.get(r.transaction).db];
+        const t = transactions.get(target);
+        return t ? [target, t.db] : [target];
     }
 
-    IDBRequest.prototype._resolve = function(value) {
-        this.result = value;
-        this.readyState = 'done';
-        if (this.onsuccess) {
-            try { this.onsuccess({ type: 'success', target: this }); } catch (e) {}
-        }
-    };
-
-    IDBRequest.prototype._reject = function(error) {
-        this.error = error;
-        this.readyState = 'done';
-        if (this.onerror) {
-            try { this.onerror({ type: 'error', target: this }); } catch (e) {}
-        }
-        if (this.transaction && !this.transaction._aborted && !this.transaction._completed) {
-            var tx = this.transaction;
-            tx.error = error;
-            tx._rollback();
-            tx._aborted = true;
-            tx._completed = true;
-            queueMicrotask(function() {
-                if (tx.onerror) {
-                    try { tx.onerror({ type: 'error', target: tx }); } catch (e) {}
-                }
-                if (tx.onabort) {
-                    try { tx.onabort({ type: 'abort', target: tx }); } catch (e) {}
-                }
-            });
-        }
-    };
-
-    // ── IDBOpenDBRequest ─────────────────────────────────────────────────────
-
-    function IDBOpenDBRequest() {
-        IDBRequest.call(this);
-        this.onupgradeneeded = null;
-        this.onblocked = null;
-    }
-    IDBOpenDBRequest.prototype = Object.create(IDBRequest.prototype);
-    IDBOpenDBRequest.prototype.constructor = IDBOpenDBRequest;
-
-    // ── IDBIndex ─────────────────────────────────────────────────────────────
-
-    function _matchIndexKey(query, val) {
-        if (query === undefined) return true;
-        if (query instanceof IDBKeyRange) return query.includes(val);
-        return val === query || String(val) === String(query);
-    }
-
-    function IDBIndex(objectStore, name, keyPath, options) {
-        this.objectStore = objectStore;
-        this.name = name;
-        this.keyPath = keyPath;
-        options = options || {};
-        this.multiEntry = !!options.multiEntry;
-        this.unique = !!options.unique;
-    }
-
-    IDBIndex.prototype.get = function(query) {
-        var req = new IDBRequest();
-        req.source = this;
-        req.transaction = this.objectStore ? this.objectStore.transaction : null;
-        var dbName = this.objectStore ? this.objectStore._dbName : '';
-        var storeName = this.objectStore ? this.objectStore.name : '';
-        var keyPath = this.keyPath;
-
-        try {
-            var pairs = globalThis.__brokit_idb_get_all(dbName, storeName, 0) || [];
-            var matched = undefined;
-            for (var i = 0; i < pairs.length; i++) {
-                try {
-                    var obj = stored.parse(pairs[i][1]);
-                    if (obj && _matchIndexKey(query, obj[keyPath])) {
-                        matched = obj;
-                        break;
-                    }
-                } catch (e) {}
-            }
-            queueMicrotask(function() { req._resolve(matched); });
-        } catch (e) {
-            queueMicrotask(function() { req._reject(e); });
-        }
-        return req;
-    };
-
-    IDBIndex.prototype.getKey = function(query) {
-        var req = new IDBRequest();
-        req.source = this;
-        req.transaction = this.objectStore ? this.objectStore.transaction : null;
-        var dbName = this.objectStore ? this.objectStore._dbName : '';
-        var storeName = this.objectStore ? this.objectStore.name : '';
-        var keyPath = this.keyPath;
-
-        try {
-            var pairs = globalThis.__brokit_idb_get_all(dbName, storeName, 0) || [];
-            var matchedKey = undefined;
-            for (var i = 0; i < pairs.length; i++) {
-                try {
-                    var obj = stored.parse(pairs[i][1]);
-                    if (obj && _matchIndexKey(query, obj[keyPath])) {
-                        matchedKey = pairs[i][0];
-                        break;
-                    }
-                } catch (e) {}
-            }
-            queueMicrotask(function() { req._resolve(matchedKey); });
-        } catch (e) {
-            queueMicrotask(function() { req._reject(e); });
-        }
-        return req;
-    };
-
-    IDBIndex.prototype.getAll = function(query, count) {
-        var req = new IDBRequest();
-        req.source = this;
-        req.transaction = this.objectStore ? this.objectStore.transaction : null;
-        var dbName = this.objectStore ? this.objectStore._dbName : '';
-        var storeName = this.objectStore ? this.objectStore.name : '';
-        var keyPath = this.keyPath;
-        var limit = (typeof count === 'number' && count > 0) ? count : Infinity;
-
-        try {
-            var pairs = globalThis.__brokit_idb_get_all(dbName, storeName, 0) || [];
-            var results = [];
-            for (var i = 0; i < pairs.length && results.length < limit; i++) {
-                try {
-                    var obj = stored.parse(pairs[i][1]);
-                    if (obj && _matchIndexKey(query, obj[keyPath])) {
-                        results.push(obj);
-                    }
-                } catch (e) {}
-            }
-            queueMicrotask(function() { req._resolve(results); });
-        } catch (e) {
-            queueMicrotask(function() { req._reject(e); });
-        }
-        return req;
-    };
-
-    IDBIndex.prototype.getAllKeys = function(query, count) {
-        var req = new IDBRequest();
-        req.source = this;
-        req.transaction = this.objectStore ? this.objectStore.transaction : null;
-        var dbName = this.objectStore ? this.objectStore._dbName : '';
-        var storeName = this.objectStore ? this.objectStore.name : '';
-        var keyPath = this.keyPath;
-        var limit = (typeof count === 'number' && count > 0) ? count : Infinity;
-
-        try {
-            var pairs = globalThis.__brokit_idb_get_all(dbName, storeName, 0) || [];
-            var keys = [];
-            for (var i = 0; i < pairs.length && keys.length < limit; i++) {
-                try {
-                    var obj = stored.parse(pairs[i][1]);
-                    if (obj && _matchIndexKey(query, obj[keyPath])) {
-                        keys.push(pairs[i][0]);
-                    }
-                } catch (e) {}
-            }
-            queueMicrotask(function() { req._resolve(keys); });
-        } catch (e) {
-            queueMicrotask(function() { req._reject(e); });
-        }
-        return req;
-    };
-
-    IDBIndex.prototype.count = function(query) {
-        var req = new IDBRequest();
-        req.source = this;
-        req.transaction = this.objectStore ? this.objectStore.transaction : null;
-        var dbName = this.objectStore ? this.objectStore._dbName : '';
-        var storeName = this.objectStore ? this.objectStore.name : '';
-        var keyPath = this.keyPath;
-
-        try {
-            var pairs = globalThis.__brokit_idb_get_all(dbName, storeName, 0) || [];
-            var count = 0;
-            for (var i = 0; i < pairs.length; i++) {
-                try {
-                    var obj = stored.parse(pairs[i][1]);
-                    if (obj && _matchIndexKey(query, obj[keyPath])) {
-                        count++;
-                    }
-                } catch (e) {}
-            }
-            queueMicrotask(function() { req._resolve(count); });
-        } catch (e) {
-            queueMicrotask(function() { req._reject(e); });
-        }
-        return req;
-    };
-
-    IDBIndex.prototype.openCursor = function(query, direction) {
-        var req = new IDBRequest();
-        req.source = this;
-        req.transaction = this.objectStore ? this.objectStore.transaction : null;
-        var dir = direction || 'next';
-        var dbName = this.objectStore ? this.objectStore._dbName : '';
-        var storeName = this.objectStore ? this.objectStore.name : '';
-        var keyPath = this.keyPath;
-        var self = this;
-
-        try {
-            var pairs = globalThis.__brokit_idb_get_all(dbName, storeName, 0) || [];
-            var items = [];
-            for (var i = 0; i < pairs.length; i++) {
-                var pk = pairs[i][0];
-                var obj = undefined;
-                try { obj = stored.parse(pairs[i][1]); } catch (e) {}
-                if (obj && obj[keyPath] !== undefined) {
-                    var idxKey = obj[keyPath];
-                    if (_matchKey(query, idxKey)) {
-                        items.push({ key: idxKey, primaryKey: pk, value: obj });
-                    }
-                }
-            }
-            items.sort(function(a, b) {
-                var c = cmpKeys(a.key, b.key);
-                return c !== 0 ? c : cmpKeys(a.primaryKey, b.primaryKey);
-            });
-            if (dir === 'prev' || dir === 'prevunique') items.reverse();
-            if (dir === 'nextunique' || dir === 'prevunique') {
-                var uniq = [];
-                var lastKey = undefined;
-                for (var j = 0; j < items.length; j++) {
-                    if (j === 0 || cmpKeys(items[j].key, lastKey) !== 0) {
-                        uniq.push(items[j]);
-                        lastKey = items[j].key;
-                    }
-                }
-                items = uniq;
-            }
-
-            queueMicrotask(function() {
-                if (items.length > 0) {
-                    var cursor = new IDBCursorWithValue(self, dir, req, items, true);
-                    req._resolve(cursor);
-                } else {
-                    req._resolve(null);
-                }
-            });
-        } catch (e) {
-            queueMicrotask(function() { req._reject(e); });
-        }
-        return req;
-    };
-
-    IDBIndex.prototype.openKeyCursor = function(query, direction) {
-        var req = new IDBRequest();
-        req.source = this;
-        req.transaction = this.objectStore ? this.objectStore.transaction : null;
-        var dir = direction || 'next';
-        var dbName = this.objectStore ? this.objectStore._dbName : '';
-        var storeName = this.objectStore ? this.objectStore.name : '';
-        var keyPath = this.keyPath;
-        var self = this;
-
-        try {
-            var pairs = globalThis.__brokit_idb_get_all(dbName, storeName, 0) || [];
-            var items = [];
-            for (var i = 0; i < pairs.length; i++) {
-                var pk = pairs[i][0];
-                var obj = undefined;
-                try { obj = stored.parse(pairs[i][1]); } catch (e) {}
-                if (obj && obj[keyPath] !== undefined) {
-                    var idxKey = obj[keyPath];
-                    if (_matchKey(query, idxKey)) {
-                        items.push({ key: idxKey, primaryKey: pk, value: undefined });
-                    }
-                }
-            }
-            items.sort(function(a, b) {
-                var c = cmpKeys(a.key, b.key);
-                return c !== 0 ? c : cmpKeys(a.primaryKey, b.primaryKey);
-            });
-            if (dir === 'prev' || dir === 'prevunique') items.reverse();
-            if (dir === 'nextunique' || dir === 'prevunique') {
-                var uniq = [];
-                var lastKey = undefined;
-                for (var j = 0; j < items.length; j++) {
-                    if (j === 0 || cmpKeys(items[j].key, lastKey) !== 0) {
-                        uniq.push(items[j]);
-                        lastKey = items[j].key;
-                    }
-                }
-                items = uniq;
-            }
-
-            queueMicrotask(function() {
-                if (items.length > 0) {
-                    var cursor = new IDBCursor(self, dir, req, items, true);
-                    req._resolve(cursor);
-                } else {
-                    req._resolve(null);
-                }
-            });
-        } catch (e) {
-            queueMicrotask(function() { req._reject(e); });
-        }
-        return req;
-    };
-
-    // ── IDBObjectStore ───────────────────────────────────────────────────────
-
-    function IDBObjectStore(dbName, storeName, transaction, db) {
-        this.name = storeName;
-        this._dbName = dbName;
-        this._db = db;
-        this.transaction = transaction;
-        this.keyPath = null;
-        this.autoIncrement = false;
-        this._indexes = {};
-        this.indexNames = domStringList([]);
-
-        if (db && db._storeMeta && db._storeMeta[storeName]) {
-            var meta = db._storeMeta[storeName];
-            this.keyPath = meta.keyPath || null;
-            this.autoIncrement = !!meta.autoIncrement;
-            var idxMeta = meta.indexes || {};
-            for (var idxName in idxMeta) {
-                var im = idxMeta[idxName];
-                var index = new IDBIndex(this, im.name, im.keyPath, im.options);
-                this._indexes[im.name] = index;
-                this.indexNames.push(im.name);
-            }
-        }
-    }
-
-    IDBObjectStore.prototype.createIndex = function(name, keyPath, options) {
-        var index = new IDBIndex(this, name, keyPath, options);
-        this._indexes[name] = index;
-        if (this.indexNames.indexOf(name) === -1) {
-            this.indexNames.push(name);
-        }
-        if (this._db && this._db._storeMeta && this._db._storeMeta[this.name]) {
-            this._db._storeMeta[this.name].indexes[name] = {
-                name: name,
-                keyPath: keyPath,
-                options: options
-            };
-        }
-        return index;
-    };
-
-    IDBObjectStore.prototype.index = function(name) {
-        var idx = this._indexes[name];
-        if (!idx) {
-            throw new DOMException('Index not found: ' + name, 'NotFoundError');
-        }
-        return idx;
-    };
-
-    IDBObjectStore.prototype.deleteIndex = function(name) {
-        delete this._indexes[name];
-        var pos = this.indexNames.indexOf(name);
-        if (pos !== -1) this.indexNames.splice(pos, 1);
-        if (this._db && this._db._storeMeta && this._db._storeMeta[this.name]) {
-            delete this._db._storeMeta[this.name].indexes[name];
-        }
-    };
-
-    IDBObjectStore.prototype.put = function(value, key) {
-        var req = new IDBRequest();
-        req.source = this;
-        req.transaction = this.transaction;
-        var k = (key !== undefined) ? String(key) : (this.keyPath ? String(value[this.keyPath]) : String(key));
-        var dbName = this._dbName;
-        var storeName = this.name;
-        var tx = this.transaction;
-
-        try {
-            if (tx && tx.mode === 'readwrite' && tx._undoLog) {
-                var prevVal = globalThis.__brokit_idb_get(dbName, storeName, k);
-                if (prevVal !== undefined) {
-                    tx._undoLog.push(function() {
-                        globalThis.__brokit_idb_put(dbName, storeName, k, prevVal);
-                    });
-                } else {
-                    tx._undoLog.push(function() {
-                        globalThis.__brokit_idb_delete(dbName, storeName, k);
-                    });
-                }
-            }
-            var valStr = stored.stringify(value);
-            var resultKey = globalThis.__brokit_idb_put(dbName, storeName, k, valStr);
-            queueMicrotask(function() { req._resolve(resultKey); });
-        } catch (e) {
-            queueMicrotask(function() { req._reject(e); });
-        }
-        return req;
-    };
-
-    IDBObjectStore.prototype.add = function(value, key) {
-        var req = new IDBRequest();
-        req.source = this;
-        req.transaction = this.transaction;
-        var k = (key !== undefined) ? String(key) : (this.keyPath ? String(value[this.keyPath]) : String(key));
-        var dbName = this._dbName;
-        var storeName = this.name;
-        var tx = this.transaction;
-
-        try {
-            var existing = globalThis.__brokit_idb_get(dbName, storeName, k);
-            if (existing !== undefined) {
-                queueMicrotask(function() {
-                    req._reject(new DOMException('Key already exists', 'ConstraintError'));
-                });
-            } else {
-                if (tx && tx.mode === 'readwrite' && tx._undoLog) {
-                    tx._undoLog.push(function() {
-                        globalThis.__brokit_idb_delete(dbName, storeName, k);
-                    });
-                }
-                var valStr = stored.stringify(value);
-                var resultKey = globalThis.__brokit_idb_put(dbName, storeName, k, valStr);
-                queueMicrotask(function() { req._resolve(resultKey); });
-            }
-        } catch (e) {
-            queueMicrotask(function() { req._reject(e); });
-        }
-        return req;
-    };
-
-    IDBObjectStore.prototype.get = function(key) {
-        var req = new IDBRequest();
-        req.source = this;
-        req.transaction = this.transaction;
-        var dbName = this._dbName;
-        var storeName = this.name;
-        try {
-            var valStr = globalThis.__brokit_idb_get(dbName, storeName, String(key));
-            var result = (valStr !== undefined) ? stored.parse(valStr) : undefined;
-            queueMicrotask(function() { req._resolve(result); });
-        } catch (e) {
-            queueMicrotask(function() { req._reject(e); });
-        }
-        return req;
-    };
-
-    IDBObjectStore.prototype.delete = function(key) {
-        var req = new IDBRequest();
-        req.source = this;
-        req.transaction = this.transaction;
-        var dbName = this._dbName;
-        var storeName = this.name;
-        var k = String(key);
-        var tx = this.transaction;
-
-        try {
-            if (tx && tx.mode === 'readwrite' && tx._undoLog) {
-                var prevVal = globalThis.__brokit_idb_get(dbName, storeName, k);
-                if (prevVal !== undefined) {
-                    tx._undoLog.push(function() {
-                        globalThis.__brokit_idb_put(dbName, storeName, k, prevVal);
-                    });
-                }
-            }
-            globalThis.__brokit_idb_delete(dbName, storeName, k);
-            queueMicrotask(function() { req._resolve(undefined); });
-        } catch (e) {
-            queueMicrotask(function() { req._reject(e); });
-        }
-        return req;
-    };
-
-    IDBObjectStore.prototype.clear = function() {
-        var req = new IDBRequest();
-        req.source = this;
-        req.transaction = this.transaction;
-        var dbName = this._dbName;
-        var storeName = this.name;
-        var tx = this.transaction;
-
-        try {
-            if (tx && tx.mode === 'readwrite' && tx._undoLog) {
-                var prevPairs = globalThis.__brokit_idb_get_all(dbName, storeName, 0) || [];
-                tx._undoLog.push(function() {
-                    for (var i = 0; i < prevPairs.length; i++) {
-                        globalThis.__brokit_idb_put(dbName, storeName, prevPairs[i][0], prevPairs[i][1]);
-                    }
-                });
-            }
-            globalThis.__brokit_idb_clear(dbName, storeName);
-            queueMicrotask(function() { req._resolve(undefined); });
-        } catch (e) {
-            queueMicrotask(function() { req._reject(e); });
-        }
-        return req;
-    };
-
-    IDBObjectStore.prototype.getAll = function(query, count) {
-        var req = new IDBRequest();
-        req.source = this;
-        req.transaction = this.transaction;
-        var dbName = this._dbName;
-        var storeName = this.name;
-        var limit = (typeof count === 'number' && count > 0) ? count : Infinity;
-        try {
-            var pairs = globalThis.__brokit_idb_get_all(dbName, storeName, 0);
-            var results = [];
-            for (var i = 0; i < pairs.length && results.length < limit; i++) {
-                var k = pairs[i][0];
-                if (query instanceof IDBKeyRange && !query.includes(k)) continue;
-                try { results.push(stored.parse(pairs[i][1])); }
-                catch (e2) { results.push(pairs[i][1]); }
-            }
-            queueMicrotask(function() { req._resolve(results); });
-        } catch (e) {
-            queueMicrotask(function() { req._reject(e); });
-        }
-        return req;
-    };
-
-    IDBObjectStore.prototype.getAllKeys = function(query, count) {
-        var req = new IDBRequest();
-        req.source = this;
-        req.transaction = this.transaction;
-        var dbName = this._dbName;
-        var storeName = this.name;
-        var limit = (typeof count === 'number' && count > 0) ? count : Infinity;
-        try {
-            var pairs = globalThis.__brokit_idb_get_all(dbName, storeName, 0);
-            var keys = [];
-            for (var i = 0; i < pairs.length && keys.length < limit; i++) {
-                var k = pairs[i][0];
-                if (query instanceof IDBKeyRange && !query.includes(k)) continue;
-                keys.push(k);
-            }
-            queueMicrotask(function() { req._resolve(keys); });
-        } catch (e) {
-            queueMicrotask(function() { req._reject(e); });
-        }
-        return req;
-    };
-
-    IDBObjectStore.prototype.count = function(query) {
-        var req = new IDBRequest();
-        req.source = this;
-        req.transaction = this.transaction;
-        var dbName = this._dbName;
-        var storeName = this.name;
-        try {
-            if (query instanceof IDBKeyRange) {
-                var pairs = globalThis.__brokit_idb_get_all(dbName, storeName, 0);
-                var c = 0;
-                for (var i = 0; i < pairs.length; i++) {
-                    if (query.includes(pairs[i][0])) c++;
-                }
-                queueMicrotask(function() { req._resolve(c); });
-            } else {
-                var c = globalThis.__brokit_idb_count(dbName, storeName);
-                queueMicrotask(function() { req._resolve(c); });
-            }
-        } catch (e) {
-            queueMicrotask(function() { req._reject(e); });
-        }
-        return req;
-    };
-
-    IDBObjectStore.prototype.openCursor = function(query, direction) {
-        var req = new IDBRequest();
-        req.source = this;
-        req.transaction = this.transaction;
-        var dir = direction || 'next';
-        var self = this;
-        try {
-            var pairs = globalThis.__brokit_idb_get_all(this._dbName, this.name, 0) || [];
-            var items = [];
-            for (var i = 0; i < pairs.length; i++) {
-                var pk = pairs[i][0];
-                var val = undefined;
-                try { val = stored.parse(pairs[i][1]); } catch (e) { val = pairs[i][1]; }
-                var effectiveKey = (val && self.keyPath && val[self.keyPath] !== undefined) ? val[self.keyPath] : pk;
-                if (_matchKey(query, effectiveKey)) {
-                    items.push({ key: effectiveKey, primaryKey: pk, value: val });
-                }
-            }
-            items.sort(function(a, b) {
-                var c = cmpKeys(a.key, b.key);
-                return c !== 0 ? c : cmpKeys(a.primaryKey, b.primaryKey);
-            });
-            if (dir === 'prev' || dir === 'prevunique') items.reverse();
-            if (dir === 'nextunique' || dir === 'prevunique') {
-                var uniq = [];
-                var lastKey = undefined;
-                for (var j = 0; j < items.length; j++) {
-                    if (j === 0 || cmpKeys(items[j].key, lastKey) !== 0) {
-                        uniq.push(items[j]);
-                        lastKey = items[j].key;
-                    }
-                }
-                items = uniq;
-            }
-            queueMicrotask(function() {
-                req._resolve(items.length > 0 ? new IDBCursorWithValue(self, dir, req, items, false) : null);
-            });
-        } catch (e) {
-            queueMicrotask(function() { req._reject(e); });
-        }
-        return req;
-    };
-
-    IDBObjectStore.prototype.openKeyCursor = function(query, direction) {
-        var req = new IDBRequest();
-        req.source = this;
-        req.transaction = this.transaction;
-        var dir = direction || 'next';
-        var self = this;
-        try {
-            var pairs = globalThis.__brokit_idb_get_all(this._dbName, this.name, 0) || [];
-            var items = [];
-            for (var i = 0; i < pairs.length; i++) {
-                var pk = pairs[i][0];
-                var val = undefined;
-                try { val = stored.parse(pairs[i][1]); } catch (e) { val = pairs[i][1]; }
-                var effectiveKey = (val && self.keyPath && val[self.keyPath] !== undefined) ? val[self.keyPath] : pk;
-                if (_matchKey(query, effectiveKey)) {
-                    items.push({ key: effectiveKey, primaryKey: pk, value: undefined });
-                }
-            }
-            items.sort(function(a, b) {
-                var c = cmpKeys(a.key, b.key);
-                return c !== 0 ? c : cmpKeys(a.primaryKey, b.primaryKey);
-            });
-            if (dir === 'prev' || dir === 'prevunique') items.reverse();
-            if (dir === 'nextunique' || dir === 'prevunique') {
-                var uniq = [];
-                var lastKey = undefined;
-                for (var j = 0; j < items.length; j++) {
-                    if (j === 0 || cmpKeys(items[j].key, lastKey) !== 0) {
-                        uniq.push(items[j]);
-                        lastKey = items[j].key;
-                    }
-                }
-                items = uniq;
-            }
-            queueMicrotask(function() {
-                req._resolve(items.length > 0 ? new IDBCursor(self, dir, req, items, false) : null);
-            });
-        } catch (e) {
-            queueMicrotask(function() { req._reject(e); });
-        }
-        return req;
-    };
-
-    // A DOMStringList (objectStoreNames, indexNames): the names, with the
-    // list's contains() and item() beside the array's own members. The three.js
-    // editor guards createObjectStore with objectStoreNames.contains(), which
-    // was not a function, so its store was never made.
-    function domStringList(names) {
-        var list = names || [];
-        Object.defineProperty(list, 'contains', {
-            value: function(s) { return this.indexOf(String(s)) !== -1; }, configurable: true, writable: true
-        });
-        Object.defineProperty(list, 'item', {
-            value: function(i) { i = i >>> 0; return i < this.length ? this[i] : null; }, configurable: true, writable: true
-        });
-        return list;
-    }
-
-    // ── IDBTransaction ───────────────────────────────────────────────────────
-
-    function IDBTransaction(db, storeNames, mode) {
-        this.db = db;
-        this.mode = mode || 'readonly';
-        this.objectStoreNames = domStringList(storeNames.slice());
-        this.error = null;
-        this.oncomplete = null;
-        this.onerror = null;
-        this.onabort = null;
-        this._completed = false;
-        this._aborted = false;
-        this._undoLog = [];
-
-        var self = this;
-        queueMicrotask(function() {
-            queueMicrotask(function() {
-                if (!self._completed && !self._aborted) {
-                    self._completed = true;
-                    if (self.oncomplete) {
-                        try { self.oncomplete({ type: 'complete', target: self }); } catch (e) {}
-                    }
-                }
-            });
-        });
-    }
-
-    IDBTransaction.prototype._rollback = function() {
-        while (this._undoLog && this._undoLog.length > 0) {
-            var undo = this._undoLog.pop();
-            try { undo(); } catch (e) {}
-        }
-        this._undoLog = [];
-    };
-
-    IDBTransaction.prototype.objectStore = function(name) {
-        return new IDBObjectStore(this.db.name, name, this, this.db);
-    };
-
-    IDBTransaction.prototype.abort = function(err) {
-        if (this._aborted) return;
-        this._aborted = true;
-        this._completed = true;
-        if (err) this.error = err;
-        else if (!this.error) this.error = new DOMException('The transaction was aborted.', 'AbortError');
-        this._rollback();
-        var self = this;
-        queueMicrotask(function() {
-            if (self.onabort) {
-                try { self.onabort({ type: 'abort', target: self }); } catch (e) {}
-            }
-        });
-    };
-
-    // ── IDBDatabase ──────────────────────────────────────────────────────────
-
-    function IDBDatabase(name, version) {
-        this.name = name;
-        this.version = version;
-        this.onclose = null;
-        this.onversionchange = null;
-        this._storeMeta = {};
-
-        var names = globalThis.__brokit_idb_store_names(name);
-        this.objectStoreNames = domStringList(names);
-        for (var i = 0; i < this.objectStoreNames.length; i++) {
-            this._storeMeta[this.objectStoreNames[i]] = { indexes: {} };
-        }
-    }
-
-    IDBDatabase.prototype.transaction = function(storeNames, mode) {
-        if (typeof storeNames === 'string') storeNames = [storeNames];
-        return new IDBTransaction(this, storeNames, mode);
-    };
-
-    IDBDatabase.prototype.createObjectStore = function(name, options) {
-        options = options || {};
-        globalThis.__brokit_idb_create_store(this.name, name, options);
-        if (this.objectStoreNames.indexOf(name) === -1) {
-            this.objectStoreNames.push(name);
-        }
-        this._storeMeta[name] = {
-            keyPath: options.keyPath || null,
-            autoIncrement: !!options.autoIncrement,
-            indexes: {}
-        };
-        return new IDBObjectStore(this.name, name, null, this);
-    };
-
-    IDBDatabase.prototype.deleteObjectStore = function(name) {
-        globalThis.__brokit_idb_delete_store(this.name, name);
-        var idx = this.objectStoreNames.indexOf(name);
-        if (idx !== -1) this.objectStoreNames.splice(idx, 1);
-        delete this._storeMeta[name];
-    };
-
-    IDBDatabase.prototype.close = function() {
-        if (this.onclose) {
-            try { this.onclose({ type: 'close', target: this }); } catch (e) {}
-        }
-    };
-
-    // ── IDBFactory (indexedDB global) ────────────────────────────────────────
-
-    var indexedDB = {
-        open: function(name, version) {
-            var request = new IDBOpenDBRequest();
-
+    function invoke(target, current, event, phase, capture) {
+        const all = targets.get(current);
+        if (!all.length) return false;
+        const type = event.type;
+        let threw = false;
+        N.setEventStep(event, target, current, phase);
+        for (const l of all.slice()) {
+            if (l.removed || l.type !== type || l.capture !== capture || !l.callback) continue;
+            if (l.once) drop(all, l);
+            if (l.passive) N.setEventFlags(event, PASSIVE, true);
             try {
-                var info = globalThis.__brokit_idb_open(name, version || 1);
-                var db = new IDBDatabase(info.name, info.version);
-
-                if (info.needsUpgrade) {
-                    queueMicrotask(function() {
-                        if (request.onupgradeneeded) {
-                            var event = {
-                                type: 'upgradeneeded',
-                                target: request,
-                                oldVersion: info.oldVersion,
-                                newVersion: info.version
-                            };
-                            request.result = db;
-                            try { request.onupgradeneeded(event); } catch (e) {}
-                        }
-                        // Refresh store names after upgrade
-                        db.objectStoreNames = domStringList(globalThis.__brokit_idb_store_names(db.name));
-                        for (var i = 0; i < db.objectStoreNames.length; i++) {
-                            if (!db._storeMeta[db.objectStoreNames[i]]) {
-                                db._storeMeta[db.objectStoreNames[i]] = { indexes: {} };
-                            }
-                        }
-                        queueMicrotask(function() { request._resolve(db); });
-                    });
+                if (typeof l.callback === 'function') {
+                    const answer = l.callback.call(current, event);
+                    if (l.handler && answer === false) event.preventDefault();
                 } else {
-                    queueMicrotask(function() { request._resolve(db); });
+                    l.callback.handleEvent(event);
                 }
             } catch (e) {
-                queueMicrotask(function() { request._reject(e); });
+                threw = true;
+                if (typeof g.reportError === 'function') g.reportError(e);
+                else console.error(e);
             }
+            if (l.passive) N.setEventFlags(event, PASSIVE, false);
+            if (N.eventFlags(event) & STOPPED_NOW) break;
+        }
+        return threw;
+    }
 
-            return request;
+    // Answers whether a listener threw.
+    function dispatch(event, target) {
+        const path = pathOf(target);
+        const stopped = () => (N.eventFlags(event) & STOPPED) !== 0;
+        let threw = false;
+        N.setEventFlags(event, DISPATCHING, true);
+        N.setEventStep(event, target, null, 0);
+        for (let i = path.length - 1; i > 0 && !stopped(); i--) threw = invoke(target, path[i], event, 1, true) || threw;
+        if (!stopped()) threw = invoke(target, target, event, 2, true) || threw;
+        if (!stopped()) threw = invoke(target, target, event, 2, false) || threw;
+        if (event.bubbles) {
+            for (let i = 1; i < path.length && !stopped(); i++) threw = invoke(target, path[i], event, 3, false) || threw;
+        }
+        N.setEventStep(event, target, null, 0);
+        N.setEventFlags(event, DISPATCHING | STOPPED | STOPPED_NOW, false);
+        return threw;
+    }
+
+    function drop(all, l) {
+        l.removed = true;
+        const i = all.indexOf(l);
+        if (i !== -1) all.splice(i, 1);
+    }
+
+    const captures = (options) => (options !== null && typeof options === 'object' ? !!options.capture : !!options);
+
+    const listening = {
+        addEventListener(type, callback, options) {
+            const all = own(targets, this);
+            if (arguments.length < 2) throw new TypeError('addEventListener: 2 arguments are needed');
+            type = String(type);
+            const o = options !== null && typeof options === 'object' ? options : {};
+            const capture = captures(options);
+            const signal = o.signal;
+            if (signal !== undefined && !(signal instanceof g.AbortSignal)) {
+                throw new TypeError('addEventListener: `signal` is not an AbortSignal');
+            }
+            if (callback === null || callback === undefined) return;
+            if (typeof callback !== 'function' && typeof callback !== 'object') {
+                throw new TypeError('addEventListener: the listener is not a function or an object');
+            }
+            if (signal && signal.aborted) return;
+            if (all.some((l) => !l.handler && l.type === type && l.callback === callback && l.capture === capture)) return;
+            const l = { type, callback, capture, once: !!o.once, passive: !!o.passive, handler: false, removed: false };
+            all.push(l);
+            if (signal) signal.addEventListener('abort', () => drop(all, l), { once: true });
         },
-
-        deleteDatabase: function(name) {
-            var request = new IDBRequest();
-            try {
-                globalThis.__brokit_idb_delete_db(name);
-                queueMicrotask(function() { request._resolve(undefined); });
-            } catch (e) {
-                queueMicrotask(function() { request._reject(e); });
+        removeEventListener(type, callback, options) {
+            const all = own(targets, this);
+            type = String(type);
+            const capture = captures(options);
+            const l = all.find((x) => !x.handler && x.type === type && x.callback === callback && x.capture === capture);
+            if (l) drop(all, l);
+        },
+        dispatchEvent(event) {
+            own(targets, this);
+            if (!N.isEvent(event)) throw new TypeError('dispatchEvent: the argument is not an Event');
+            if (N.eventFlags(event) & (DISPATCHING | (1 << 3))) {
+                throw domError('InvalidStateError', 'the event is being dispatched, or was not initialized');
             }
-            return request;
-        }
+            N.setEventFlags(event, TRUSTED, false);
+            dispatch(event, this);
+            return !event.defaultPrevented;
+        },
     };
 
-    // Expose
-    globalThis.indexedDB = indexedDB;
-    globalThis.IDBRequest = IDBRequest;
-    globalThis.IDBOpenDBRequest = IDBOpenDBRequest;
-    globalThis.IDBDatabase = IDBDatabase;
-    globalThis.IDBTransaction = IDBTransaction;
-    globalThis.IDBObjectStore = IDBObjectStore;
-    globalThis.IDBIndex = IDBIndex;
-    globalThis.IDBCursor = IDBCursor;
-    globalThis.IDBCursorWithValue = IDBCursorWithValue;
-    globalThis.IDBKeyRange = IDBKeyRange;
+    // Over EventTarget's three methods, and an `on` attribute for each type.
+    function listenable(Class, types) {
+        for (const name of Object.keys(listening)) {
+            Object.defineProperty(Class.prototype, name, { value: listening[name], writable: true, configurable: true });
+        }
+        for (const type of types) {
+            Object.defineProperty(Class.prototype, 'on' + type, {
+                enumerable: true, configurable: true,
+                get() {
+                    const l = own(targets, this).find((x) => x.handler && x.type === type);
+                    return l ? l.callback : null;
+                },
+                set(value) {
+                    const all = own(targets, this);
+                    const callback = typeof value === 'function' ? value : null;
+                    const l = all.find((x) => x.handler && x.type === type);
+                    if (l && callback) l.callback = callback;
+                    else if (l) drop(all, l);
+                    else if (callback) {
+                        all.push({ type, callback, capture: false, once: false, passive: false, handler: true, removed: false });
+                    }
+                },
+            });
+        }
+    }
+
+    const versions = new WeakMap();
+    class IDBVersionChangeEvent extends g.Event {
+        constructor(type, init) {
+            super(type, init);
+            const o = init || {};
+            versions.set(this, [
+                o.oldVersion === undefined ? 0 : Math.trunc(Number(o.oldVersion)) || 0,
+                o.newVersion === undefined || o.newVersion === null ? null : Math.trunc(Number(o.newVersion)) || 0,
+            ]);
+        }
+        get oldVersion() { return own(versions, this)[0]; }
+        get newVersion() { return own(versions, this)[1]; }
+    }
+    tag(IDBVersionChangeEvent, 'IDBVersionChangeEvent');
+
+    const plainEvent = (type, bubbles, cancelable) => N.event(g.Event.prototype, type, bubbles, cancelable);
+    function versionEvent(type, oldVersion, newVersion) {
+        const e = N.event(IDBVersionChangeEvent.prototype, type, false, false);
+        versions.set(e, [oldVersion, newVersion]);
+        return e;
+    }
+
+    // ---- requests ---------------------------------------------------------------------
+
+    class IDBRequest extends g.EventTarget {
+        constructor(key, source, transaction, open) {
+            illegal(key);
+            super();
+            targets.set(this, []);
+            requests.set(this, {
+                source, transaction, open: !!open, done: false, result: undefined, error: null,
+            });
+        }
+        get result() {
+            const r = own(requests, this);
+            if (!r.done) throw domError('InvalidStateError', 'the request has not finished');
+            return r.result;
+        }
+        get error() {
+            const r = own(requests, this);
+            if (!r.done) throw domError('InvalidStateError', 'the request has not finished');
+            return r.error;
+        }
+        get source() { return own(requests, this).source; }
+        get transaction() { return own(requests, this).transaction; }
+        get readyState() { return own(requests, this).done ? 'done' : 'pending'; }
+    }
+    listenable(IDBRequest, ['success', 'error']);
+    tag(IDBRequest, 'IDBRequest');
+
+    class IDBOpenDBRequest extends IDBRequest {
+        constructor(key) { super(key, null, null, true); }
+    }
+    for (const type of ['blocked', 'upgradeneeded']) {
+        Object.defineProperty(IDBOpenDBRequest.prototype, 'on' + type, {
+            enumerable: true, configurable: true,
+            get() {
+                const l = own(targets, this).find((x) => x.handler && x.type === type);
+                return l ? l.callback : null;
+            },
+            set(value) {
+                const all = own(targets, this);
+                const l = all.find((x) => x.handler && x.type === type);
+                if (l) drop(all, l);
+                if (typeof value === 'function') {
+                    all.push({ type, callback: value, capture: false, once: false, passive: false, handler: true, removed: false });
+                }
+            },
+        });
+    }
+    tag(IDBOpenDBRequest, 'IDBOpenDBRequest');
+
+    // ---- the pump ------------------------------------------------------------------------
+
+    let scheduled = false;
+    let running = false;
+    let retry = 0;                       // ms until a busy database is tried again
+    let tasks = [];                      // functions, a step each
+    let live = [];                       // transactions, in the order made
+    let queues = new Map();              // name -> opens and deletes, first first
+    let connections = new Map();         // native id -> its state
+    const fresh = new Set();             // transactions active until the checkpoint
+
+    let waiting = 0;                     // the timer of a later look, when that is what is scheduled
+    const telling = new Set();           // connections whose versionchange event is among the tasks
+
+    function turn() {
+        scheduled = false;
+        waiting = 0;
+        try {
+            N.pump(step, again);
+        } catch (e) {
+            again();
+            throw e;
+        }
+    }
+    function schedule(ms) {
+        scheduled = true;
+        const id = g.setTimeout(turn, ms);
+        waiting = ms > 0 ? id : 0;
+    }
+    function kick() {
+        if (running) return;
+        if (waiting) {
+            g.clearTimeout(waiting);
+            waiting = 0;
+            scheduled = false;
+        }
+        if (!scheduled) schedule(0);
+    }
+    function again() {
+        running = false;
+        kick();
+    }
+
+    function settle() {
+        for (const s of fresh) if (s.state === 'active') s.state = 'inactive';
+        fresh.clear();
+        kick();
+    }
+    function activate(s) {
+        s.state = 'active';
+        fresh.add(s);
+        N.atCheckpoint(settle);
+    }
+
+    function step() {
+        running = true;
+        for (const s of fresh) if (s.state === 'active') s.state = 'inactive';
+        fresh.clear();
+        tellChanges();
+        if (tasks.length) {
+            tasks.shift()();
+            return true;
+        }
+        let waits = false;
+        for (const [name, queue] of queues) {
+            const op = queue[0];
+            let at;
+            try {
+                at = op.next();
+            } catch (e) {
+                console.error(e);
+                at = { done: true };
+            }
+            if (at.done) {
+                N.release(name);
+                queue.shift();
+                if (!queue.length) queues.delete(name);
+                return true;
+            }
+            if (at.value === GO) return true;
+            waits = true;
+        }
+        for (const s of live) {
+            const did = advance(s);
+            if (did === GO) { retry = 0; return true; }
+            if (did === BUSY) { waits = true; retry = Math.min(50, retry + 5); }
+        }
+        if (tasks.length) return true;
+        running = false;
+        // Another writer of the machine, or a realm that nothing can wake.
+        if (waits && !scheduled && (retry || !N.wakes)) schedule(retry || 50);
+        return false;
+    }
+
+    const GO = 1, WAIT = 2, BUSY = 3;
+
+    // Version changes asked for by an open or a delete, of any realm.
+    function tellChanges() {
+        const list = N.changes();
+        if (!list) return;
+        for (let i = 0; i < list.length; i += 3) {
+            const id = list[i], oldVersion = list[i + 1], newVersion = list[i + 2];
+            const c = connections.get(id);
+            if (!c) {
+                N.told(id);
+                continue;
+            }
+            if (telling.has(id)) continue;
+            telling.add(id);
+            tasks.push(() => {
+                if (!c.closing) dispatch(versionEvent('versionchange', oldVersion, newVersion), c.object);
+                telling.delete(id);
+                N.told(id);
+            });
+        }
+    }
+
+    // ---- transactions -----------------------------------------------------------------------
+
+    class IDBTransaction extends g.EventTarget {
+        constructor(key, connection, names, mode, durability) {
+            illegal(key);
+            super();
+            targets.set(this, []);
+            transactions.set(this, {
+                object: this, db: connection.object, connection, names, mode, durability,
+                state: 'inactive', native: 0, error: null, queue: [], stores: new Map(),
+                before: null, over: false, aborted: false,
+            });
+        }
+        get objectStoreNames() {
+            const s = own(transactions, this);
+            return nameList(s.mode === 'versionchange' ? s.connection.schema.stores.map((r) => r.name) : s.names);
+        }
+        get mode() { return own(transactions, this).mode; }
+        get durability() { return own(transactions, this).durability; }
+        get db() { return own(transactions, this).db; }
+        get error() { return own(transactions, this).error; }
+
+        objectStore(name) {
+            const s = own(transactions, this);
+            if (arguments.length < 1) throw new TypeError('objectStore: a name is needed');
+            name = String(name);
+            if (s.state === 'finished') throw domError('InvalidStateError', 'the transaction has finished');
+            const record = s.connection.schema.stores.find((r) => r.name === name);
+            if (!record || (s.mode !== 'versionchange' && !s.names.includes(name))) {
+                throw domError('NotFoundError', "the transaction has no object store '" + name + "'");
+            }
+            return shared.storeHandle(s, record);
+        }
+        commit() {
+            const s = own(transactions, this);
+            if (s.state !== 'active') throw domError('InvalidStateError', 'the transaction is not active');
+            s.state = 'committing';
+            kick();
+        }
+        abort() {
+            const s = own(transactions, this);
+            if (s.state === 'committing' || s.state === 'finished') {
+                throw domError('InvalidStateError', 'the transaction has finished');
+            }
+            abort(s, null);
+        }
+    }
+    listenable(IDBTransaction, ['abort', 'complete', 'error']);
+    tag(IDBTransaction, 'IDBTransaction');
+
+    const overlap = (a, b) => a.names.some((n) => b.names.includes(n));
+
+    function canStart(s) {
+        for (const t of live) {
+            if (t === s) break;
+            if (t.connection.name === s.connection.name && (t.mode !== 'readonly' || s.mode !== 'readonly') &&
+                overlap(s, t)) return false;
+        }
+        return s.mode === 'readonly' ||
+            !live.some((t) => t !== s && t.native && t.mode !== 'readonly' && t.connection.name === s.connection.name);
+    }
+
+    // One thing a transaction can do now, if there is one.
+    function advance(s) {
+        if (s.state === 'active' || s.state === 'finished') return WAIT;
+        if (!s.native) {
+            if (!canStart(s)) return WAIT;
+            try {
+                s.native = N.begin(s.connection.id, s.mode !== 'readonly', s.durability === 'strict');
+            } catch (e) {
+                abort(s, asError(e));
+                return GO;
+            }
+            if (!s.native) return BUSY;
+        }
+        if (s.queue.length) perform(s, s.queue.shift());
+        else commit(s);
+        return GO;
+    }
+
+    const asError = (e) => (e instanceof g.DOMException ? e : domError('UnknownError', String((e && e.message) || e)));
+
+    function perform(s, item) {
+        let result, error = null;
+        try {
+            result = item.run(s.native);
+        } catch (e) {
+            error = e;
+        }
+        if (!item.request) {             // the store's own work: filling an index
+            if (error) abort(s, asError(error));
+            return;
+        }
+        const r = requests.get(item.request);
+        r.done = true;
+        r.result = error ? undefined : result;
+        r.error = error ? asError(error) : null;
+        const event = error ? plainEvent('error', true, true) : plainEvent('success', false, false);
+        if (s.state === 'inactive') activate(s);
+        const threw = dispatch(event, item.request);
+        if (s.state === 'finished') return;
+        if (threw) abort(s, domError('AbortError', "a handler of a request's event threw"));
+        else if (error && !event.defaultPrevented) abort(s, r.error);
+    }
+
+    function leave(s) {
+        s.state = 'finished';
+        const i = live.indexOf(s);
+        if (i !== -1) live.splice(i, 1);
+        fresh.delete(s);
+    }
+
+    function commit(s) {
+        s.state = 'committing';
+        try {
+            if (s.mode === 'versionchange') N.setSchema(s.native, shared.schemaText(s.connection.schema));
+            N.commit(s.native);
+        } catch (e) {
+            abort(s, asError(e));
+            return;
+        }
+        leave(s);
+        tasks.push(() => {
+            if (s.mode === 'versionchange') s.connection.upgrade = null;
+            dispatch(plainEvent('complete', false, false), s.object);
+            s.over = true;
+            closeIfIdle(s.connection);
+        });
+    }
+
+    function abort(s, error) {
+        if (s.native) N.rollback(s.native);
+        leave(s);
+        s.aborted = true;
+        s.error = error;
+        if (s.before) shared.restoreSchema(s);
+        const left = s.queue;
+        s.queue = [];
+        for (const item of left) {
+            if (!item.request) continue;
+            tasks.push(() => {
+                const r = requests.get(item.request);
+                r.done = true;
+                r.result = undefined;
+                r.error = domError('AbortError', 'the transaction was aborted');
+                dispatch(plainEvent('error', true, true), item.request);
+            });
+        }
+        tasks.push(() => {
+            if (s.mode === 'versionchange') s.connection.upgrade = null;
+            dispatch(plainEvent('abort', true, false), s.object);
+            s.over = true;
+            closeIfIdle(s.connection);
+        });
+        kick();
+    }
+
+    // A request of a transaction, run in its turn: `work(native)` answers its
+    // result or throws its error. `request` is a cursor's own, asked again.
+    function issue(s, source, work, request) {
+        const r = request || new IDBRequest(construction, source, s.object);
+        requests.get(r).done = false;
+        s.queue.push({ request: r, run: work });
+        kick();
+        return r;
+    }
+
+    // ---- databases ------------------------------------------------------------------------------
+
+    class IDBDatabase extends g.EventTarget {
+        constructor(key, state) {
+            illegal(key);
+            super();
+            targets.set(this, []);
+            databases.set(this, state);
+        }
+        get name() { return own(databases, this).name; }
+        get version() { return own(databases, this).schema.version; }
+        get objectStoreNames() { return nameList(own(databases, this).schema.stores.map((r) => r.name)); }
+
+        transaction(storeNames, mode, options) {
+            const c = own(databases, this);
+            if (arguments.length < 1) throw new TypeError('transaction: the names of its stores are needed');
+            const many = storeNames !== null && typeof storeNames === 'object' && typeof storeNames[Symbol.iterator] === 'function';
+            const names = Array.from(new Set(many ? Array.from(storeNames, String) : [String(storeNames)]));
+            mode = mode === undefined ? 'readonly' : String(mode);
+            if (mode !== 'readonly' && mode !== 'readwrite' && mode !== 'versionchange') {
+                throw new TypeError("transaction: '" + mode + "' is not a mode");
+            }
+            const durability = options && options.durability !== undefined ? String(options.durability) : 'default';
+            if (durability !== 'default' && durability !== 'strict' && durability !== 'relaxed') {
+                throw new TypeError("transaction: '" + durability + "' is not a durability");
+            }
+            if (c.upgrade) throw domError('InvalidStateError', 'a version change transaction is running');
+            if (c.closing) throw domError('InvalidStateError', 'the database connection is closing');
+            for (const n of names) {
+                if (!c.schema.stores.some((r) => r.name === n)) {
+                    throw domError('NotFoundError', "there is no object store '" + n + "'");
+                }
+            }
+            if (!names.length) throw domError('InvalidAccessError', 'a transaction needs an object store');
+            if (mode === 'versionchange') throw new TypeError("transaction: 'versionchange' is not a mode to ask for");
+            return beginTransaction(c, names, mode, durability).object;
+        }
+        close() {
+            const c = own(databases, this);
+            c.closing = true;
+            closeIfIdle(c);
+        }
+        createObjectStore(name, options) {
+            return shared.createStore(upgrading(own(databases, this)), String(name), options);
+        }
+        deleteObjectStore(name) {
+            shared.deleteStore(upgrading(own(databases, this)), String(name));
+        }
+    }
+    listenable(IDBDatabase, ['abort', 'close', 'error', 'versionchange']);
+    tag(IDBDatabase, 'IDBDatabase');
+
+    function upgrading(c) {
+        const s = c.upgrade;
+        if (!s) throw domError('InvalidStateError', 'only an upgradeneeded handler can change the stores');
+        if (s.state !== 'active') throw domError('TransactionInactiveError', 'the transaction is not active');
+        return s;
+    }
+
+    function beginTransaction(c, names, mode, durability) {
+        const object = new IDBTransaction(construction, c, names, mode, durability);
+        const s = transactions.get(object);
+        live.push(s);
+        activate(s);
+        kick();
+        return s;
+    }
+
+    function closeIfIdle(c) {
+        if (!c.closing || c.closed || c.upgrade || live.some((s) => s.connection === c)) return;
+        c.closed = true;
+        connections.delete(c.id);
+        N.close(c.id);
+        kick();
+    }
+
+    // ---- the factory ---------------------------------------------------------------------------------
+
+    function fail(request, error) {
+        const r = requests.get(request);
+        r.done = true;
+        r.result = undefined;
+        r.error = asError(error);
+        dispatch(plainEvent('error', true, true), request);
+    }
+
+    // Every other connection hears of the change, and must close.
+    function* alone(id, request, oldVersion, newVersion) {
+        if (!N.announce(id, oldVersion, newVersion)) return;
+        tellChanges();
+        while (N.others(id, true)) yield WAIT;
+        while (tasks.length) yield GO;
+        if (N.others(id, false)) {
+            dispatch(versionEvent('blocked', oldVersion, newVersion), request);
+            yield GO;
+        }
+        while (N.others(id, false)) yield WAIT;
+    }
+
+    function* opening(request, name, version) {
+        while (!N.become(name)) yield WAIT;
+        const r = requests.get(request);
+        let id = 0, schema;
+        try {
+            const opened = N.open(name);
+            id = opened[0];
+            schema = shared.readSchema(opened[1]);
+        } catch (e) {
+            if (id) N.close(id);
+            fail(request, e);
+            return;
+        }
+        const oldVersion = schema.version;
+        if (version === undefined) version = oldVersion || 1;
+        if (oldVersion > version) {
+            N.close(id);
+            fail(request, domError('VersionError',
+                "the database '" + name + "' is at version " + oldVersion + ', above ' + version));
+            return;
+        }
+        const c = { id, name, schema, object: null, upgrade: null, closing: false, closed: false };
+        c.object = new IDBDatabase(construction, c);
+        if (oldVersion < version) {
+            yield* alone(id, request, oldVersion, version);
+            connections.set(id, c);
+            const s = transactions.get(new IDBTransaction(
+                construction, c, schema.stores.map((x) => x.name), 'versionchange', 'default'));
+            c.upgrade = s;
+            shared.saveSchema(s);
+            try {
+                while (!(s.native = N.begin(id, true, false))) {
+                    retry = 10;
+                    yield WAIT;
+                }
+            } catch (e) {
+                c.upgrade = null;
+                c.closing = true;
+                closeIfIdle(c);
+                fail(request, e);
+                return;
+            }
+            schema.version = version;
+            r.done = true;
+            r.result = c.object;
+            r.transaction = s.object;
+            live.push(s);
+            activate(s);
+            const threw = dispatch(versionEvent('upgradeneeded', oldVersion, version), request);
+            if (threw && s.state !== 'finished') abort(s, domError('AbortError', 'the upgradeneeded handler threw'));
+            yield GO;
+            while (!s.over) yield WAIT;
+            r.transaction = null;
+            if (s.aborted || c.closing) {
+                c.closing = true;
+                closeIfIdle(c);
+                if (s.aborted && oldVersion === 0) {
+                    try { N.removeDatabase(name); } catch (e) { /* it stays, empty */ }
+                }
+                fail(request, domError('AbortError', 'the upgrade was aborted, or its connection closed'));
+                return;
+            }
+        } else {
+            connections.set(id, c);
+        }
+        r.done = true;
+        r.result = c.object;
+        dispatch(plainEvent('success', false, false), request);
+    }
+
+    function* deleting(request, name) {
+        while (!N.become(name)) yield WAIT;
+        let version = 0;
+        try {
+            if (N.exists(name)) {
+                const opened = N.open(name);
+                const id = opened[0];
+                version = shared.readSchema(opened[1]).version;
+                yield* alone(id, request, version, null);
+                N.close(id);
+                N.removeDatabase(name);
+            }
+        } catch (e) {
+            fail(request, e);
+            return;
+        }
+        const r = requests.get(request);
+        r.done = true;
+        r.result = undefined;
+        dispatch(versionEvent('success', version, null), request);
+    }
+
+    function enqueue(name, make) {
+        const request = new IDBOpenDBRequest(construction);
+        const queue = queues.get(name);
+        if (queue) queue.push(make(request));
+        else queues.set(name, [make(request)]);
+        kick();
+        return request;
+    }
+
+    class IDBFactory {
+        constructor(key) { illegal(key); }
+        open(name, version) {
+            if (arguments.length < 1) throw new TypeError('open: a name is needed');
+            name = String(name);
+            if (version !== undefined) {
+                version = enforce(version, Number.MAX_SAFE_INTEGER, 'open: the version');
+                if (version === 0) throw new TypeError('open: a version is 1 or more');
+            }
+            return enqueue(name, (request) => opening(request, name, version));
+        }
+        deleteDatabase(name) {
+            if (arguments.length < 1) throw new TypeError('deleteDatabase: a name is needed');
+            name = String(name);
+            return enqueue(name, (request) => deleting(request, name));
+        }
+        databases() {
+            return new Promise((resolve, reject) => {
+                tasks.push(() => {
+                    try {
+                        const list = N.list(), out = [];
+                        for (let i = 0; i < list.length; i += 2) {
+                            const version = shared.readSchema(list[i + 1]).version;
+                            if (version) out.push({ name: list[i], version });
+                        }
+                        resolve(out);
+                    } catch (e) {
+                        reject(asError(e));
+                    }
+                });
+                kick();
+            });
+        }
+        cmp(first, second) {
+            if (arguments.length < 2) throw new TypeError('cmp: 2 arguments are needed');
+            const a = shared.toKey(first), b = shared.toKey(second);
+            return a < b ? -1 : a > b ? 1 : 0;
+        }
+    }
+    tag(IDBFactory, 'IDBFactory');
+
+    // The page is going while its realm stays: nothing of it is called again.
+    Object.defineProperty(g, '__brokit_idb_reset', {
+        configurable: true, writable: true,
+        value() {
+            tasks = [];
+            live = [];
+            queues = new Map();
+            connections = new Map();
+            fresh.clear();
+            telling.clear();
+            scheduled = running = false;
+            waiting = retry = 0;
+            N.reset();
+        },
+    });
+    // Whether a request, transaction or open has anything left to do.
+    Object.defineProperty(g, '__brokit_idb_has_pending', {
+        configurable: true, writable: true,
+        value: () => tasks.length > 0 || live.length > 0 || queues.size > 0,
+    });
+    N.onWake(kick);
+
+    // indexeddb_store.js adds to it: storeHandle, createStore, deleteStore,
+    // schemaText, readSchema, saveSchema, restoreSchema, toKey.
+    const shared = N.shared = {
+        construction, own, illegal, tag, domError, enforce, nameList, issue, kick, transactions, requests,
+    };
+
+    Object.assign(g, {
+        DOMStringList, IDBVersionChangeEvent, IDBRequest, IDBOpenDBRequest, IDBTransaction, IDBDatabase, IDBFactory,
+        indexedDB: new IDBFactory(construction),
+    });
 })();

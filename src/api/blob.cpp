@@ -1,17 +1,22 @@
 #include "api/api.h"
 #include "api/host_class.h"
 #include "api/arg_reader.h"
+#include "api/text_codec.h"
+#include "api/web_natives.h"
 #include "runtime/runtime.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
-#include <memory>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
+
+extern "C" void bronze_blob_main();
+
+// The bytes behind Blob and File, whose classes are js/blob.js's.
 
 namespace brokit::api {
 
@@ -19,7 +24,6 @@ namespace {
 
 inline constexpr uint32_t kBlobTag = 0x424C4F42u; // 'BLOB'
 inline constexpr uint32_t kFileTag = 0x46494C45u; // 'FILE'
-inline constexpr uint32_t kReaderTag = 0x46524452u; // 'FRDR'
 
 struct BlobData {
     uint32_t tag = kBlobTag;
@@ -77,23 +81,13 @@ struct FileData {
     std::string webkitRelativePath;
 };
 
-struct ReaderData {
-    uint32_t tag = kReaderTag;
-    int readyState = 0; // 0: EMPTY, 1: LOADING, 2: DONE
-    uint64_t generation = 0;
-    ev::Persistent result;
-    ev::Persistent error;
-};
-
 HostClass g_blobClass;
 HostClass g_fileClass;
-HostClass g_fileReaderClass;
 
 void blobDtor(void* p) { delete static_cast<BlobData*>(p); }
 void fileDtor(void* p) { delete static_cast<FileData*>(p); }
-void readerDtor(void* p) { delete static_cast<ReaderData*>(p); }
 
-// Brand first (host_class.cpp): a payload's own tag is read only once the
+// Brand first (host_class.h): a payload's own tag is read only once the
 // handle is known to be one this class made.
 FileData* getFileData(Value v) {
     auto* f = static_cast<FileData*>(g_fileClass.unwrap(v));
@@ -107,109 +101,36 @@ BlobData* getBlobData(Value v) {
     return (b && b->tag == kBlobTag) ? b : nullptr;
 }
 
-static ReaderData* getReaderData(Value v) {
-    return static_cast<ReaderData*>(g_fileReaderClass.unwrap(v));
+std::string usvAt(std::span<const Value> a, size_t i) {
+    std::string s = strAt(a, i);
+    scrubSurrogates(s);
+    return s;
 }
 
-void appendPart(std::vector<uint8_t>& out, Value part) {
-    if (BlobData* b = getBlobData(part)) {
-        ensureLoaded(b);
-        out.insert(out.end(), b->bytes.begin(), b->bytes.end());
-        return;
-    }
-    const uint8_t* data = nullptr;
-    size_t len = 0;
-    if (bufferBytes(part, &data, &len)) {
-        if (len > 0 && data) {
-            out.insert(out.end(), data, data + len);
-        }
-        return;
-    }
-    if (ev::isUndefined(part) || ev::isNull(part)) return;
-    std::string s = ev::toUtf8(part);
-    out.insert(out.end(), s.begin(), s.end());
-}
-
-std::vector<uint8_t> collectParts(Value partsValue) {
+// The bytes of the parts blob.js has converted: strings, blobs, buffers and
+// views (a DataView too).
+std::vector<uint8_t> bytesOfParts(Value list) {
     std::vector<uint8_t> out;
-    if (!ev::isObject(partsValue)) return out;
-    ev::Persistent parts(partsValue);
-    Value lenV = ev::getProperty(parts.get(), "length");
-    if (ev::isUndefined(lenV) || ev::isObject(lenV)) return out;
-    constexpr uint32_t kMaxBlobParts = 65536u;
-    constexpr size_t kMaxBlobBytes = 512u * 1024u * 1024u;
-    uint32_t len = (std::min)(saturateU32(ev::toDouble(lenV)), kMaxBlobParts);
-    for (uint32_t i = 0; i < len; ++i) {
-        appendPart(out, ev::getElement(parts.get(), i));
-        if (out.size() > kMaxBlobBytes) {
-            out.resize(kMaxBlobBytes);
-            break;
+    const ev::Persistent parts(list);
+    const uint32_t count = saturateU32(ev::toDouble(ev::getProperty(parts.get(), "length")));
+    for (uint32_t i = 0; i < count; ++i) {
+        const Value part = ev::getElement(parts.get(), i);
+        if (BlobData* b = getBlobData(part)) {
+            ensureLoaded(b);
+            out.insert(out.end(), b->bytes.begin(), b->bytes.end());
+        } else if (ev::isString(part)) {
+            std::string s = ev::toUtf8(part);
+            scrubSurrogates(s);
+            out.insert(out.end(), s.begin(), s.end());
+        } else if (const ev::BufferView view = ev::decodeBufferView(part); view.data) {
+            out.insert(out.end(), view.data, view.data + view.byteLength);
+        } else {
+            const uint8_t* data = nullptr;
+            size_t len = 0;
+            if (bufferBytes(part, &data, &len) && data) out.insert(out.end(), data, data + len);
         }
     }
     return out;
-}
-
-Value blobSlice(Value thisVal, std::span<const Value> a) {
-    BlobData* b = getBlobData(thisVal);
-    if (!b) return ev::throwTypeError("Blob.slice: receiver is not a Blob");
-    int64_t size = static_cast<int64_t>(blobSize(b));
-    // An explicitly undefined end is the blob's size, as an omitted one is
-    // (File API: slice(start, end, contentType) with optional members).
-    int64_t start = a.size() > 0 ? i64At(a, 0) : 0;
-    int64_t end = a.size() > 1 && !ev::isUndefined(a[1]) ? i64At(a, 1) : size;
-    std::string type = a.size() > 2 ? strAt(a, 2) : "";
-
-    if (start < 0) start = std::max<int64_t>(0, size + start);
-    if (start > size) start = size;
-    if (end < 0) end = std::max<int64_t>(0, size + end);
-    if (end > size) end = size;
-    if (end < start) end = start;
-
-    auto* sliceBlob = new BlobData();
-    sliceBlob->tag = kBlobTag;
-    sliceBlob->type = type;
-    if (b->onDisk) {
-        // A range of the same file, still unread.
-        sliceBlob->onDisk = true;
-        sliceBlob->diskPath = b->diskPath;
-        sliceBlob->diskOffset = b->diskOffset + static_cast<uint64_t>(start);
-        sliceBlob->diskSize = static_cast<uint64_t>(end - start);
-    } else {
-        sliceBlob->bytes.assign(b->bytes.begin() + start, b->bytes.begin() + end);
-    }
-
-    return g_blobClass.make(sliceBlob, blobDtor);
-}
-
-Value blobArrayBuffer(Value thisVal, std::span<const Value>) {
-    BlobData* b = getBlobData(thisVal);
-    if (!b) return ev::throwTypeError("Blob.arrayBuffer: receiver is not a Blob");
-    ensureLoaded(b);
-    ev::Persistent p{ev::createPromise()};
-    Value ab = ev::createArrayBuffer(std::span<const uint8_t>(b->bytes.data(), b->bytes.size()));
-    ev::resolvePromise(p.get(), ab);
-    return p.get();
-}
-
-Value blobText(Value thisVal, std::span<const Value>) {
-    BlobData* b = getBlobData(thisVal);
-    if (!b) return ev::throwTypeError("Blob.text: receiver is not a Blob");
-    ensureLoaded(b);
-    ev::Persistent p{ev::createPromise()};
-    Value s = ev::fromUtf8(std::string_view(reinterpret_cast<const char*>(b->bytes.data()), b->bytes.size()));
-    ev::resolvePromise(p.get(), s);
-    return p.get();
-}
-
-Value blobBytesMethod(Value thisVal, std::span<const Value>) {
-    BlobData* b = getBlobData(thisVal);
-    if (!b) return ev::throwTypeError("Blob.bytes: receiver is not a Blob");
-    ensureLoaded(b);
-    ev::Persistent p{ev::createPromise()};
-    Value u8 = ev::createTypedArray(ev::elements::Uint8, static_cast<uint32_t>(b->bytes.size()));
-    ev::fillTypedArray(u8, std::span<const uint8_t>(b->bytes.data(), b->bytes.size()));
-    ev::resolvePromise(p.get(), u8);
-    return p.get();
 }
 
 std::string base64Encode(const std::vector<uint8_t>& in) {
@@ -241,154 +162,133 @@ std::string base64Encode(const std::vector<uint8_t>& in) {
     return out;
 }
 
-static thread_local HostTaskPoster g_hostTaskPoster;
+thread_local HostTaskPoster g_hostTaskPoster;
 
-std::string readerListenerKey(const std::string& type) {
-    return "__brokitListeners_" + type;
+// ---- what blob.js calls, on __brokit_web (web_natives.h) ---------------------
+
+// blobMake(parts, type)
+Value blobMake(Value, std::span<const Value> a) {
+    auto* b = new BlobData();
+    b->type = strAt(a, 1);
+    b->bytes = bytesOfParts(argAt(a, 0));
+    return g_blobClass.make(b, blobDtor);
 }
 
-// The list's `length` is an ordinary property a script can overwrite: read
-// it saturated, and treat an absurd one as an empty list.
-static uint32_t listenerCount(Value lenV) {
-    if (!ev::isNumber(lenV)) return 0;
-    uint32_t n = saturateU32(ev::toDouble(lenV));
-    return n > kMaxScriptList ? 0 : n;
+// fileMake(parts, type, name, lastModified, webkitRelativePath)
+Value fileMake(Value, std::span<const Value> a) {
+    auto* f = new FileData();
+    f->blob.type = strAt(a, 1);
+    f->name = usvAt(a, 2);
+    f->lastModified = numAt(a, 3);
+    f->webkitRelativePath = usvAt(a, 4);
+    f->blob.bytes = bytesOfParts(argAt(a, 0));
+    return g_fileClass.make(f, fileDtor);
 }
 
-void addReaderListener(Value target, const std::string& type, Value fn) {
-    if (!ev::isFunction(fn)) return;
-    ev::Persistent targetP(target);
-    ev::Persistent fnP(fn);
-    const std::string key = readerListenerKey(type);
-    ev::Persistent list{ev::getProperty(targetP.get(), key)};
-    if (!ev::isObject(list.get())) {
-        list.set(ev::createObject());
-        list.set(ev::setProperty(list.get(), "length", ev::fromDouble(0)));
-        ev::setProperty(targetP.get(), key, list.get());
-    }
-    Value lenV = ev::getProperty(list.get(), "length");
-    uint32_t len = listenerCount(lenV);
-    for (uint32_t i = 0; i < len; ++i) {
-        Value existing = ev::getElement(list.get(), i);
-        if (ev::toBits(existing) == ev::toBits(fnP.get())) return;
-    }
-    list.set(ev::setElement(list.get(), len, fnP.get()));
-    ev::setProperty(list.get(), "length", ev::fromDouble(len + 1));
+// blobSize(value) -> its size, or -1 for what is no Blob
+Value blobSizeOf(Value, std::span<const Value> a) {
+    const BlobData* b = getBlobData(argAt(a, 0));
+    return ev::fromDouble(b ? static_cast<double>(blobSize(b)) : -1.0);
 }
 
-void removeReaderListener(Value target, const std::string& type, Value fn) {
-    if (!ev::isFunction(fn)) return;
-    ev::Persistent targetP(target);
-    ev::Persistent fnP(fn);
-    const std::string key = readerListenerKey(type);
-    ev::Persistent list{ev::getProperty(targetP.get(), key)};
-    if (!ev::isObject(list.get())) return;
-    Value lenV = ev::getProperty(list.get(), "length");
-    uint32_t len = listenerCount(lenV);
-    uint32_t found = len;
-    for (uint32_t i = 0; i < len; ++i) {
-        Value existing = ev::getElement(list.get(), i);
-        if (ev::toBits(existing) == ev::toBits(fnP.get())) {
-            found = i;
-            break;
-        }
-    }
-    if (found == len) return;
-    for (uint32_t i = found + 1; i < len; ++i) {
-        Value moved = ev::getElement(list.get(), i);
-        list.set(ev::setElement(list.get(), i - 1, moved));
-    }
-    list.set(ev::setElement(list.get(), len - 1, ev::undefined()));
-    ev::setProperty(list.get(), "length", ev::fromDouble(len - 1));
+Value blobTypeOf(Value, std::span<const Value> a) {
+    const BlobData* b = getBlobData(argAt(a, 0));
+    return ev::fromUtf8(b ? std::string_view(b->type) : std::string_view());
 }
 
-void dispatchReaderEvent(Value target, const std::string& type) {
-    ev::Persistent targetP(target);
-    std::vector<ev::Persistent> handlers;
-    {
-        Value on = ev::getProperty(targetP.get(), "on" + type);
-        if (ev::isFunction(on)) handlers.emplace_back(on);
-    }
-    {
-        ev::Persistent list{ev::getProperty(targetP.get(), readerListenerKey(type))};
-        if (ev::isObject(list.get())) {
-            Value lenV = ev::getProperty(list.get(), "length");
-            uint32_t len = listenerCount(lenV);
-            for (uint32_t i = 0; i < len; ++i) {
-                Value h = ev::getElement(list.get(), i);
-                if (ev::isFunction(h)) handlers.emplace_back(h);
-            }
-        }
-    }
-    if (handlers.empty()) return;
+// blobSlice(blob, from, to, type), from and to within it
+Value blobSlice(Value, std::span<const Value> a) {
+    const BlobData* b = getBlobData(argAt(a, 0));
+    if (!b) return ev::throwTypeError("Blob.slice: not called on a Blob");
+    const uint64_t size = blobSize(b);
+    const uint64_t from = std::min(static_cast<uint64_t>(std::max<int64_t>(i64At(a, 1), 0)), size);
+    const uint64_t to = std::clamp(static_cast<uint64_t>(std::max<int64_t>(i64At(a, 2), 0)), from, size);
 
-    for (ev::Persistent& handler : handlers) {
-        ev::Persistent evt(ev::createObject());
-        ev::Persistent typeStr(ev::fromUtf8(type));
-        evt.set(ev::setProperty(evt.get(), "type", typeStr.get()));
-        evt.set(ev::setProperty(evt.get(), "target", targetP.get()));
-        Value arg = evt.get();
-        ev::call(handler.get(), targetP.get(), std::span<const Value>(&arg, 1));
-    }
-}
-
-void startRead(Value self, Value blobValue,
-               std::function<Value(const std::vector<uint8_t>&)> produce) {
-    auto* r = getReaderData(self);
-    if (!r) return;
-    ev::Persistent target(self);
-    BlobData* blob = getBlobData(blobValue);
-
-    r->readyState = 1; // LOADING
-    r->result.set(ev::null());
-    r->error.set(ev::null());
-
-    const uint64_t generation = ++r->generation;
-    ensureLoaded(blob);
-    std::vector<uint8_t> bytes = blob ? blob->bytes : std::vector<uint8_t>();
-    const bool haveBlob = blob != nullptr;
-
-    auto task = [target, generation, bytes = std::move(bytes), haveBlob,
-                 produce = std::move(produce)]() mutable {
-        Value selfVal = target.get();
-        auto* reader = getReaderData(selfVal);
-        if (!reader || reader->generation != generation) return;
-
-        reader->generation = generation;
-        reader->readyState = 2; // DONE
-
-        if (!haveBlob) {
-            ObjectBuilder err;
-            err.set("name", ev::fromUtf8("NotFoundError"));
-            err.set("message", ev::fromUtf8("FileReader: argument is not a Blob"));
-            reader->error.set(err.get());
-            dispatchReaderEvent(target.get(), "loadstart");
-            dispatchReaderEvent(target.get(), "error");
-            dispatchReaderEvent(target.get(), "loadend");
-            return;
-        }
-
-        reader->result.set(produce(bytes));
-        dispatchReaderEvent(target.get(), "loadstart");
-        dispatchReaderEvent(target.get(), "progress");
-        dispatchReaderEvent(target.get(), "load");
-        dispatchReaderEvent(target.get(), "loadend");
-    };
-
-    if (g_hostTaskPoster) {
-        g_hostTaskPoster(std::move(task));
+    auto* slice = new BlobData();
+    slice->type = strAt(a, 3);
+    if (b->onDisk) {
+        // A range of the same file, still unread.
+        slice->onDisk = true;
+        slice->diskPath = b->diskPath;
+        slice->diskOffset = b->diskOffset + from;
+        slice->diskSize = to - from;
     } else {
-        ev::Persistent setTimeoutFn{ev::getProperty(ev::globalValue("globalThis").value, "setTimeout")};
-        if (ev::isFunction(setTimeoutFn.get())) {
-            auto sharedTask = std::make_shared<std::function<void()>>(std::move(task));
-            Value cb = ev::makeFunction([sharedTask](Value, std::span<const Value>) {
-                (*sharedTask)();
-                return ev::undefined();
-            }, 0, "fileReaderTask");
-            Value args[2] = { cb, ev::fromDouble(0) };
-            ev::call(setTimeoutFn.get(), ev::undefined(), args);
+        slice->bytes.assign(b->bytes.begin() + static_cast<ptrdiff_t>(from), b->bytes.begin() + static_cast<ptrdiff_t>(to));
+    }
+    return g_blobClass.make(slice, blobDtor);
+}
+
+// blobRead(blob, from, to) -> Uint8Array
+Value blobRead(Value, std::span<const Value> a) {
+    BlobData* b = getBlobData(argAt(a, 0));
+    if (!b) return ev::throwTypeError("Blob: not called on a Blob");
+    ensureLoaded(b);
+    const size_t size = b->bytes.size();
+    const size_t from = std::min(static_cast<size_t>(std::max<int64_t>(i64At(a, 1), 0)), size);
+    const size_t to = std::clamp(static_cast<size_t>(std::max<int64_t>(i64At(a, 2), 0)), from, size);
+    const std::vector<uint8_t> bytes(b->bytes.begin() + static_cast<ptrdiff_t>(from), b->bytes.begin() + static_cast<ptrdiff_t>(to));
+    const ev::Persistent out(ev::createTypedArray(ev::elements::Uint8, static_cast<uint32_t>(bytes.size())));
+    if (!bytes.empty()) ev::fillTypedArray(out.get(), std::span<const uint8_t>(bytes));
+    return out.get();
+}
+
+// blobText(blob, encoding) -> its text ("decode": a byte order mark first)
+Value blobText(Value, std::span<const Value> a) {
+    BlobData* b = getBlobData(argAt(a, 0));
+    if (!b) return ev::fromUtf8("");
+    ensureLoaded(b);
+    return ev::fromUtf8(decodeText(b->bytes, static_cast<TextEncoding>(u32At(a, 1))));
+}
+
+// blobBinary(blob) -> a character for each byte
+Value blobBinary(Value, std::span<const Value> a) {
+    BlobData* b = getBlobData(argAt(a, 0));
+    if (!b) return ev::fromUtf8("");
+    ensureLoaded(b);
+    std::string utf8;
+    utf8.reserve(b->bytes.size() * 2);
+    for (uint8_t c : b->bytes) {
+        if (c < 0x80) {
+            utf8 += static_cast<char>(c);
+        } else {
+            utf8 += static_cast<char>(0xC0 | (c >> 6));
+            utf8 += static_cast<char>(0x80 | (c & 0x3F));
         }
     }
+    return ev::fromUtf8(utf8);
+}
+
+Value blobBase64(Value, std::span<const Value> a) {
+    BlobData* b = getBlobData(argAt(a, 0));
+    if (!b) return ev::fromUtf8("");
+    ensureLoaded(b);
+    return ev::fromUtf8(base64Encode(b->bytes));
+}
+
+// fileFacts(file) -> [name, lastModified, webkitRelativePath], or null for
+// what is no File
+Value fileFactsOf(Value, std::span<const Value> a) {
+    FileFacts facts;
+    if (!fileFacts(argAt(a, 0), facts)) return ev::null();
+    return hostArrayOf(3, [&facts](size_t i) {
+        return i == 1 ? ev::fromDouble(facts.lastModified) : ev::fromUtf8(i == 0 ? facts.name : facts.webkitRelativePath);
+    });
+}
+
+// postTask(fn): fn is called in a task of its own, by the host's poster where
+// it has set one.
+Value postTask(Value, std::span<const Value> a) {
+    const ev::Persistent fn(argAt(a, 0));
+    if (g_hostTaskPoster) {
+        g_hostTaskPoster([fn] { ev::call(fn.get(), ev::undefined(), {}); });
+        return ev::undefined();
+    }
+    const ev::Persistent setTimeoutFn(ev::getProperty(ev::getGlobal("globalThis"), "setTimeout"));
+    if (ev::isFunction(setTimeoutFn.get())) {
+        const Value args[2] = {fn.get(), ev::fromDouble(0)};
+        ev::call(setTimeoutFn.get(), ev::undefined(), args);
+    }
+    return ev::undefined();
 }
 
 } // namespace
@@ -406,14 +306,38 @@ bool blobBytes(Value val, const uint8_t** data, size_t* len, std::string* type) 
 Value makeFileOnDisk(const std::string& path, const std::string& name,
                      const std::string& type, double lastModified, uint64_t size) {
     auto* f = new FileData();
-    f->tag = kFileTag;
-    f->blob.tag = kBlobTag;
     f->blob.type = type;
     f->blob.onDisk = true;
     f->blob.diskPath = path;
     f->blob.diskSize = size;
     f->name = name;
     f->lastModified = lastModified;
+    return g_fileClass.make(f, fileDtor);
+}
+
+bool fileFacts(Value val, FileFacts& out) {
+    const FileData* f = getFileData(val);
+    if (!f) return false;
+    out.name = f->name;
+    out.lastModified = f->lastModified;
+    out.webkitRelativePath = f->webkitRelativePath;
+    return true;
+}
+
+Value makeBlob(std::span<const uint8_t> bytes, const std::string& type) {
+    auto* b = new BlobData();
+    b->bytes.assign(bytes.begin(), bytes.end());
+    b->type = type;
+    return g_blobClass.make(b, blobDtor);
+}
+
+Value makeFile(std::span<const uint8_t> bytes, const std::string& type, const FileFacts& facts) {
+    auto* f = new FileData();
+    f->blob.bytes.assign(bytes.begin(), bytes.end());
+    f->blob.type = type;
+    f->name = facts.name;
+    f->lastModified = facts.lastModified;
+    f->webkitRelativePath = facts.webkitRelativePath;
     return g_fileClass.make(f, fileDtor);
 }
 
@@ -429,182 +353,31 @@ void setHostTaskPoster(HostTaskPoster poster) {
 }
 
 void installBlob() {
-    g_blobClass.install("Blob", 0,
-        [](Value, std::span<const Value> a) {
-            auto* b = new BlobData();
-            b->tag = kBlobTag;
-            if (a.size() > 0 && ev::isObject(a[0])) {
-                b->bytes = collectParts(a[0]);
-            }
-            if (a.size() > 1 && ev::isObject(a[1])) {
-                Value t = ev::getProperty(a[1], "type");
-                if (ev::isString(t)) {
-                    std::string s = ev::toUtf8(t);
-                    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
-                    b->type = s;
-                }
-            }
-            return g_blobClass.make(b, blobDtor);
-        },
-        [](ObjectBuilder& proto) {
-            proto.accessor("size", [](Value thisVal, std::span<const Value>) {
-                BlobData* b = getBlobData(thisVal);
-                return ev::fromDouble(b ? static_cast<double>(blobSize(b)) : 0.0);
-            });
-            proto.accessor("type", [](Value thisVal, std::span<const Value>) {
-                BlobData* b = getBlobData(thisVal);
-                return ev::fromUtf8(b ? b->type : "");
-            });
-            proto.def("slice", 0, blobSlice);
-            proto.def("arrayBuffer", 0, blobArrayBuffer);
-            proto.def("text", 0, blobText);
-            proto.def("bytes", 0, blobBytesMethod);
-        }
-    );
+    defineWebNative("nativeNewline", [](Value, std::span<const Value>) {
+#if defined(_WIN32)
+        return ev::fromUtf8("\r\n");
+#else
+        return ev::fromUtf8("\n");
+#endif
+    }, 0);
+    defineWebNative("blobMake", blobMake, 2);
+    defineWebNative("fileMake", fileMake, 5);
+    defineWebNative("blobSize", blobSizeOf, 1);
+    defineWebNative("blobType", blobTypeOf, 1);
+    defineWebNative("blobSlice", blobSlice, 4);
+    defineWebNative("blobRead", blobRead, 3);
+    defineWebNative("blobText", blobText, 2);
+    defineWebNative("blobBinary", blobBinary, 1);
+    defineWebNative("blobBase64", blobBase64, 1);
+    defineWebNative("fileFacts", fileFactsOf, 1);
+    defineWebNative("postTask", postTask, 1);
 
-    g_fileClass.install("File", 2,
-        [](Value, std::span<const Value> a) {
-            if (a.size() < 2 || ev::isUndefined(a[1])) return ev::throwTypeError("File constructor: at least 2 arguments required");
-            auto* f = new FileData();
-            f->tag = kFileTag;
-            f->blob.tag = kBlobTag;
-            if (ev::isObject(a[0])) {
-                f->blob.bytes = collectParts(a[0]);
-            }
-            f->name = strAt(a, 1);
-            f->lastModified = static_cast<double>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::system_clock::now().time_since_epoch()).count());
-            if (a.size() > 2 && ev::isObject(a[2])) {
-                Value t = ev::getProperty(a[2], "type");
-                if (ev::isString(t)) {
-                    std::string s = ev::toUtf8(t);
-                    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
-                    f->blob.type = s;
-                }
-                Value lm = ev::getProperty(a[2], "lastModified");
-                if (ev::isNumber(lm)) f->lastModified = ev::toDouble(lm);
-                Value rp = ev::getProperty(a[2], "webkitRelativePath");
-                if (ev::isString(rp)) f->webkitRelativePath = ev::toUtf8(rp);
-            }
-            return g_fileClass.make(f, fileDtor);
-        },
-        [](ObjectBuilder& proto) {
-            proto.accessor("name", [](Value thisVal, std::span<const Value>) {
-                FileData* f = getFileData(thisVal);
-                return ev::fromUtf8(f ? f->name : "");
-            });
-            proto.accessor("lastModified", [](Value thisVal, std::span<const Value>) {
-                FileData* f = getFileData(thisVal);
-                return ev::fromDouble(f ? f->lastModified : 0.0);
-            });
-            proto.accessor("webkitRelativePath", [](Value thisVal, std::span<const Value>) {
-                FileData* f = getFileData(thisVal);
-                return ev::fromUtf8(f ? f->webkitRelativePath : "");
-            });
-        }
-    );
+    bronze::embed::runEntry(bronze_blob_main);
+
+    // The handles made here are of the classes that made.
+    g_blobClass.bind("Blob");
+    g_fileClass.bind("File");
     g_fileClass.inherit(g_blobClass);
-
-    g_fileReaderClass.install("FileReader", 0,
-        [](Value, std::span<const Value>) {
-            auto* r = new ReaderData();
-            Value obj = g_fileReaderClass.make(r, readerDtor);
-            for (const char* slot : {"onload", "onerror", "onloadend", "onloadstart",
-                                     "onprogress", "onabort"}) {
-                obj = ev::setProperty(obj, slot, ev::null());  // post-call address
-            }
-            return obj;
-        },
-        [](ObjectBuilder& proto) {
-            proto.set("EMPTY", ev::fromDouble(0));
-            proto.set("LOADING", ev::fromDouble(1));
-            proto.set("DONE", ev::fromDouble(2));
-
-            proto.accessor("readyState", [](Value thisVal, std::span<const Value>) {
-                auto* r = getReaderData(thisVal);
-                return ev::fromDouble(r ? static_cast<double>(r->readyState) : 0.0);
-            });
-            proto.accessor("result", [](Value thisVal, std::span<const Value>) {
-                auto* r = getReaderData(thisVal);
-                return (r && !ev::isUndefined(r->result.get())) ? r->result.get() : ev::null();
-            });
-            proto.accessor("error", [](Value thisVal, std::span<const Value>) {
-                auto* r = getReaderData(thisVal);
-                return (r && !ev::isUndefined(r->error.get())) ? r->error.get() : ev::null();
-            });
-
-            proto.def("readAsArrayBuffer", 1, [](Value thisVal, std::span<const Value> a) {
-                if (!getReaderData(thisVal)) return ev::throwTypeError("FileReader.readAsArrayBuffer: receiver is not a FileReader");
-                if (a.empty()) return ev::undefined();
-                startRead(thisVal, a[0], [](const std::vector<uint8_t>& bytes) {
-                    return ev::createArrayBuffer(std::span<const uint8_t>(bytes.data(), bytes.size()));
-                });
-                return ev::undefined();
-            });
-            proto.def("readAsText", 1, [](Value thisVal, std::span<const Value> a) {
-                if (!getReaderData(thisVal)) return ev::throwTypeError("FileReader.readAsText: receiver is not a FileReader");
-                if (a.empty()) return ev::undefined();
-                startRead(thisVal, a[0], [](const std::vector<uint8_t>& bytes) {
-                    return ev::fromUtf8(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
-                });
-                return ev::undefined();
-            });
-            proto.def("readAsBinaryString", 1, [](Value thisVal, std::span<const Value> a) {
-                if (!getReaderData(thisVal)) return ev::throwTypeError("FileReader.readAsBinaryString: receiver is not a FileReader");
-                if (a.empty()) return ev::undefined();
-                startRead(thisVal, a[0], [](const std::vector<uint8_t>& bytes) {
-                    std::string utf8;
-                    utf8.reserve(bytes.size() * 2);
-                    for (uint8_t c : bytes) {
-                        if (c < 0x80) {
-                            utf8 += static_cast<char>(c);
-                        } else {
-                            utf8 += static_cast<char>(0xC0 | (c >> 6));
-                            utf8 += static_cast<char>(0x80 | (c & 0x3F));
-                        }
-                    }
-                    return ev::fromUtf8(utf8);
-                });
-                return ev::undefined();
-            });
-            proto.def("readAsDataURL", 1, [](Value thisVal, std::span<const Value> a) {
-                if (!getReaderData(thisVal)) return ev::throwTypeError("FileReader.readAsDataURL: receiver is not a FileReader");
-                if (a.empty()) return ev::undefined();
-                BlobData* b = getBlobData(a[0]);
-                std::string mime = b && !b->type.empty() ? b->type : "application/octet-stream";
-                startRead(thisVal, a[0], [mime](const std::vector<uint8_t>& bytes) {
-                    return ev::fromUtf8("data:" + mime + ";base64," + base64Encode(bytes));
-                });
-                return ev::undefined();
-            });
-            proto.def("abort", 0, [](Value thisVal, std::span<const Value>) {
-                auto* r = getReaderData(thisVal);
-                if (!r) return ev::throwTypeError("FileReader.abort: receiver is not a FileReader");
-                ++r->generation;
-                r->readyState = 2; // DONE
-                r->result.set(ev::null());
-                ev::Persistent self{thisVal};
-                dispatchReaderEvent(self.get(), "abort");
-                dispatchReaderEvent(self.get(), "loadend");
-                return ev::undefined();
-            });
-            proto.def("addEventListener", 2, [](Value thisVal, std::span<const Value> a) {
-                if (a.size() < 2) return ev::undefined();
-                std::string type = ev::toUtf8(a[0]);
-                addReaderListener(thisVal, type, a[1]);
-                return ev::undefined();
-            });
-            proto.def("removeEventListener", 2, [](Value thisVal, std::span<const Value> a) {
-                if (a.size() < 2) return ev::undefined();
-                std::string type = ev::toUtf8(a[0]);
-                removeReaderListener(thisVal, type, a[1]);
-                return ev::undefined();
-            });
-        }
-    );
-    g_fileReaderClass.setStatic("EMPTY", ev::fromDouble(0));
-    g_fileReaderClass.setStatic("LOADING", ev::fromDouble(1));
-    g_fileReaderClass.setStatic("DONE", ev::fromDouble(2));
 }
 
 } // namespace brokit::api

@@ -1,21 +1,23 @@
-// Node-compat `net` module — raw TCP client + server over the native
-// __brokit_net_* bindings (net.cpp). Classic script attaching via globalThis
-// and self-registering in __brokit_modules, like the other Node-compat
-// modules (see events.js).
+// Node's `net` — TCP sockets and servers over the native __brokit_net_*
+// bindings (net.cpp). A Socket is a Duplex: writes wait for the kernel and
+// reads stop when nobody takes them, so pipe() keeps its pace both ways. TLS
+// sockets (node_tls.js) are these over a different way of connecting.
 //
-// v1 semantics (documented in bro's docs/brokit-api.js):
-//   - write() is backpressure-naive: data buffers unboundedly in native code
-//     and always "succeeds" (returns true). No 'drain' event.
-//   - allowHalfOpen is always false (Node's default): receiving FIN auto-ends
-//     the write side once pending data flushes.
-//   - server.listen() binds 127.0.0.1 unless a host is given explicitly —
-//     the safe default; pass '0.0.0.0' (or an interface address) to expose.
-//   - DNS resolution in connect() is synchronous (instant for IPs/localhost).
+//   - server.listen() binds 127.0.0.1 unless a host is given: pass '0.0.0.0'
+//     (or an interface address) to expose a port.
+//   - connect() resolves names before it returns (at once for addresses and
+//     localhost). What the host's access gate refuses is thrown, by connect()
+//     and by listen(); every other failure is an 'error' event.
+//   - No named pipes or Unix sockets.
 
 (function() {
     'use strict';
 
-    var EventEmitter = globalThis.EventEmitter;
+    var node = globalThis.__brokit_node;
+    var EventEmitter = node('events');
+    var Duplex = node('stream').Duplex;
+    var Buffer = globalThis.Buffer;
+    var kDenied = 'ERR_ACCESS_DENIED';
 
     // ── Shared drain registry ────────────────────────────────────────────────
     // One native drain hook fans out to every JS wrapper (net Socket/Server,
@@ -31,7 +33,11 @@
         return e;
     };
 
-    globalThis.__brokit_net_register = function(id, fn) { _drains[id] = fn; };
+    globalThis.__brokit_net_register = function(id, fn) {
+        // (What a socket tells is told in the AsyncLocalStorage of its opener.)
+        var bind = globalThis.__brokit_async_bind;
+        _drains[id] = bind ? bind(fn) : fn;
+    };
     globalThis.__brokit_net_unregister = function(id) { delete _drains[id]; };
 
     // The page these sockets and servers were opened for is gone (a reload;
@@ -52,8 +58,9 @@
                     var fn = _drains[key];
                     if (!fn) break;
                     try { fn(ev); } catch (e) {
-                        if (globalThis.console && globalThis.console.error)
-                            console.error('net drain error:', e && e.message ? e.message : e);
+                        // A listener's own error is the program's, as any is.
+                        if (typeof globalThis.reportError === 'function') globalThis.reportError(e);
+                        else console.error(e);
                     }
                     if (ev.type === 'close') break; // native handle is gone
                 }
@@ -62,255 +69,434 @@
         }
     };
 
-    function toBuffer(u8) {
-        // Deliver Buffer (Node idiom) when the buffer module is installed;
-        // Buffer extends Uint8Array so consumers of either shape work.
-        if (typeof globalThis.Buffer === 'function' && globalThis.Buffer.from) {
-            return globalThis.Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength);
-        }
-        return u8;
-    }
+    function family(address) { return address && address.indexOf(':') >= 0 ? 'IPv6' : 'IPv4'; }
 
     // ── Socket ───────────────────────────────────────────────────────────────
-    function Socket() {
-        EventEmitter.call(this);
+
+    function Socket(options) {
+        if (!(this instanceof Socket)) return new Socket(options);
+        options = options || {};
+        Duplex.call(this, {
+            allowHalfOpen: !!options.allowHalfOpen, emitClose: false, decodeStrings: true,
+            readableHighWaterMark: options.readableHighWaterMark || options.highWaterMark,
+            writableHighWaterMark: options.writableHighWaterMark || options.highWaterMark,
+            signal: options.signal
+        });
         this._id = -1;
+        this._waiting = null;       // the write or final() the kernel has not taken yet
+        this._idle = 0;
+        this._idleTimer = null;
+        this._active = 0;
         this.connecting = false;
-        this.destroyed = false;
-        this.readyState = 'closed'; // 'opening' | 'open' | 'closed'
+        this.pending = true;
+        this.server = null;
         this.remoteAddress = undefined;
         this.remotePort = undefined;
+        this.remoteFamily = undefined;
         this.localAddress = undefined;
         this.localPort = undefined;
+        this.localFamily = undefined;
         this.bytesRead = 0;
         this.bytesWritten = 0;
+        this.timeout = undefined;
     }
-    Socket.prototype = Object.create(EventEmitter.prototype);
-    Socket.prototype.constructor = Socket;
+    node.inherits(Socket, Duplex);
+
+    Object.defineProperty(Socket.prototype, 'readyState', {
+        get: function() {
+            if (this.connecting) return 'opening';
+            if (this.destroyed || this._id < 0) return 'closed';
+            return this.readable && this.writable ? 'open' : this.readable ? 'readOnly' : this.writable ? 'writeOnly' : 'closed';
+        }, configurable: true
+    });
+    Object.defineProperty(Socket.prototype, 'bufferSize', { get: function() { return this.writableLength; }, configurable: true });
 
     Socket.prototype._refreshInfo = function() {
-        if (this._id < 0) return;
-        var info = globalThis.__brokit_net_info(this._id);
-        if (info) {
-            this.localAddress = info.localAddress || undefined;
-            this.localPort = info.localPort || undefined;
-            this.remoteAddress = info.remoteAddress || undefined;
-            this.remotePort = info.remotePort || undefined;
-        }
+        var info = this._id < 0 ? null : globalThis.__brokit_net_info(this._id);
+        if (!info) return;
+        this.localAddress = info.localAddress || undefined;
+        this.localPort = info.localPort || undefined;
+        this.localFamily = this.localAddress && family(this.localAddress);
+        this.remoteAddress = info.remoteAddress || undefined;
+        this.remotePort = info.remotePort || undefined;
+        this.remoteFamily = this.remoteAddress && family(this.remoteAddress);
     };
 
+    // From here on the socket is the native handle `id`.
     Socket.prototype._attach = function(id, alreadyOpen) {
         var self = this;
         this._id = id;
-        this.readyState = alreadyOpen ? 'open' : 'opening';
         this.connecting = !alreadyOpen;
+        this.pending = !alreadyOpen;
+        this._active = Date.now();
+        globalThis.__brokit_net_half_open(id);   // when to end is decided here
+        if (this._unrefed) globalThis.__brokit_net_ref(id, false);
         if (alreadyOpen) this._refreshInfo();
-
-        globalThis.__brokit_net_register(id, function(ev) {
-            if (ev.type === 'connect') {
-                self.connecting = false;
-                self.readyState = 'open';
-                self._refreshInfo();
-                self.emit('connect');
-                self.emit('ready');
-            } else if (ev.type === 'data') {
-                self.bytesRead += ev.data.length;
-                self.emit('data', toBuffer(ev.data));
-            } else if (ev.type === 'end') {
-                self.emit('end');
-            } else if (ev.type === 'error') {
-                self._lastError = globalThis.__brokit_net_error(ev);
-                self.emit('error', self._lastError);
-            } else if (ev.type === 'close') {
-                globalThis.__brokit_net_unregister(id);
-                self._id = -1;
-                self.connecting = false;
-                self.destroyed = true;
-                self.readyState = 'closed';
-                self.emit('close', !!ev.hadError);
-            }
-        });
+        globalThis.__brokit_net_register(id, function(ev) { self._onwire(ev); });
+        if (!this.isPaused()) this.read(0);
     };
 
-    Socket.prototype.connect = function(port, host, cb) {
-        if (typeof port === 'object' && port !== null) {
-            cb = host;
-            host = port.host;
-            port = port.port;
-        }
-        if (typeof host === 'function') { cb = host; host = undefined; }
-        if (typeof cb === 'function') this.once('connect', cb);
+    Socket.prototype._taken = function(err) {
+        var cb = this._waiting;
+        this._waiting = null;
+        if (cb) cb(err);
+    };
 
-        var id = globalThis.__brokit_net_tcp_connect(String(host || '127.0.0.1'),
-                                                     port | 0);
+    Socket.prototype._onwire = function(ev) {
+        this._active = Date.now();
+        if (ev.type === 'data') {
+            this.bytesRead += ev.data.length;
+            if (!this.push(node.buffer(ev.data)) && this._id >= 0) globalThis.__brokit_net_pause(this._id, true);
+        } else if (ev.type === 'drain') {
+            this._taken();
+        } else if (ev.type === 'connect') {
+            this.connecting = false;
+            this.pending = false;
+            this._refreshInfo();
+            this._connected(ev);
+        } else if (ev.type === 'end') {
+            this.push(null);
+            this.read(0);      // ('end' comes though nobody reads, if nothing is left)
+        } else if (ev.type === 'error') {
+            var err = globalThis.__brokit_net_error(ev);
+            if (this.connecting && ev.code && !ev.name) {
+                err.syscall = 'connect';
+                err.address = this._host;
+                err.port = this._port;
+                if (/^E[A-Z]+$/.test(ev.code)) err.message = 'connect ' + ev.code + ' ' + this._host + ':' + this._port;
+            } else if (ev.code) {
+                err.syscall = 'read';
+            }
+            this.connecting = false;
+            this._error = err;
+        } else if (ev.type === 'close') {
+            globalThis.__brokit_net_unregister(this._id);
+            this._id = -1;
+            this.connecting = false;
+            var failure = this._error || null;
+            if (failure || ev.hadError) {
+                this.destroy(failure || node.error(Error, 'ECONNRESET', 'read ECONNRESET'));
+                this._taken(failure);
+                return;
+            }
+            this._taken();
+            // Both ways are done: the streams' own ends lead to 'close', once
+            // what is buffered has been read.
+            if (!this._readableState.ended) { this.push(null); this.read(0); }
+        }
+    };
+    Socket.prototype._connected = function() {
+        this.emit('connect');
+        this.emit('ready');
+    };
+
+    Socket.prototype._read = function() {
+        if (this._id >= 0) globalThis.__brokit_net_pause(this._id, false);
+    };
+
+    Socket.prototype._write = function(chunk, encoding, cb) {
+        if (this._id < 0) {
+            if (this.connecting) { this.once('connect', function() { this._write(chunk, encoding, cb); }); return; }
+            var err = node.error(Error, 'EPIPE', this.pending ? 'write EPIPE: the socket is not connected' : 'write EPIPE');
+            err.syscall = 'write';
+            cb(err);
+            return;
+        }
+        this._active = Date.now();
+        this.bytesWritten += chunk.length;
+        var state = globalThis.__brokit_net_write(this._id, chunk);
+        if (state === 1) cb();
+        else if (state === 2) this._waiting = cb;
+        else { var gone = node.error(Error, 'EPIPE', 'write EPIPE'); gone.syscall = 'write'; cb(this._error || gone); }
+    };
+    Socket.prototype._writev = function(list, cb) {
+        this._write(list.length === 1 ? list[0].chunk : Buffer.concat(list.map(function(e) { return e.chunk; })), 'buffer', cb);
+    };
+    Socket.prototype._final = function(cb) {
+        if (this._id < 0) {
+            if (this.connecting) this.once('connect', function() { this._final(cb); });
+            else cb();
+            return;
+        }
+        if (globalThis.__brokit_net_end(this._id) === true) cb();
+        else this._waiting = cb;
+    };
+
+    Socket.prototype._destroy = function(err, cb) {
+        var self = this, id = this._id;
+        this.connecting = false;
+        clearTimeout(this._idleTimer);
+        this._idleTimer = null;
+        if (id >= 0) {
+            this._id = -1;
+            globalThis.__brokit_net_unregister(id);
+            globalThis.__brokit_net_close(id);
+        }
+        cb(err);
+        // ('error', if there is one, has its turn first.)
+        node.tick(function() {
+            self.emit('close', !!err);
+            if (self.server && self.server._gone) self.server._gone(self);
+        });
+    };
+    Socket.prototype.destroySoon = function() {
+        if (this.writable) this.end();
+        if (this.writableFinished) this.destroy();
+        else this.once('finish', this.destroy);
+    };
+    Socket.prototype.resetAndDestroy = function() { return this.destroy(); };
+
+    // connect(port[, host][, cb]), connect(options[, cb])
+    function connectArgs(args) {
+        args = Array.prototype.slice.call(args);
+        var cb = typeof args[args.length - 1] === 'function' ? args.pop() : undefined;
+        var options = args[0] !== null && typeof args[0] === 'object' ? args[0]
+            : isNaN(args[0]) ? { path: args[0] } : { port: args[0], host: args[1] };
+        return { options: options, cb: cb };
+    }
+
+    Socket.prototype.connect = function() {
+        var a = connectArgs(arguments), options = a.options, self = this;
+        if (a.cb) this.once('connect', a.cb);
+        if (options.path !== undefined && options.port === undefined) {
+            throw node.error(Error, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', 'net: named pipes and Unix sockets are not supported');
+        }
+        var port = Number(options.port);
+        if (!(port >= 0 && port < 65536)) {
+            throw node.error(RangeError, 'ERR_SOCKET_BAD_PORT', 'Port should be >= 0 and < 65536. Received ' + String(options.port) + '.');
+        }
+        this._port = port;
+        this._host = String(options.host || '127.0.0.1');
+        if (options.timeout) this.setTimeout(options.timeout);
+        this.connecting = true;
+        var id;
+        try {
+            id = this._open(options);
+        } catch (e) {
+            this.connecting = false;
+            if (e.code === kDenied) throw e;
+            node.tick(function() { self.destroy(e); });
+            return this;
+        }
         this._attach(id, false);
         return this;
     };
-
-    Socket.prototype.write = function(data, cb) {
-        if (this._id < 0) return false;
-        var ok = globalThis.__brokit_net_write(this._id, data);
-        if (ok) {
-            this.bytesWritten += (typeof data === 'string')
-                ? data.length // close enough for ASCII; exact count is native-side
-                : (data.byteLength !== undefined ? data.byteLength : 0);
-        }
-        if (typeof cb === 'function') {
-            var self = this;
-            Promise.resolve().then(function() { cb.call(self); });
-        }
-        return ok; // always true while writable (backpressure-naive v1)
-    };
-
-    Socket.prototype.end = function(data, cb) {
-        if (typeof data === 'function') { cb = data; data = undefined; }
-        if (data !== undefined && this._id >= 0)
-            globalThis.__brokit_net_write(this._id, data);
-        if (typeof cb === 'function') this.once('close', cb);
-        if (this._id >= 0) globalThis.__brokit_net_end(this._id);
-        return this;
-    };
-
-    Socket.prototype.destroy = function() {
-        if (this._id >= 0) globalThis.__brokit_net_close(this._id);
-        return this;
-    };
+    Socket.prototype._open = function() { return globalThis.__brokit_net_tcp_connect(this._host, this._port); };
 
     Socket.prototype.address = function() {
         this._refreshInfo();
         if (this.localAddress === undefined) return {};
-        return {
-            address: this.localAddress,
-            port: this.localPort,
-            family: this.localAddress.indexOf(':') >= 0 ? 'IPv6' : 'IPv4'
-        };
+        return { address: this.localAddress, port: this.localPort, family: family(this.localAddress) };
     };
 
-    // No-op compat shims (no backpressure / TCP tuning surface in v1).
+    // 'timeout' after this long with nothing sent or received.
+    Socket.prototype.setTimeout = function(ms, cb) {
+        var self = this;
+        this.timeout = ms;
+        clearTimeout(this._idleTimer);
+        this._idleTimer = null;
+        if (typeof cb === 'function') {
+            if (ms > 0) this.once('timeout', cb);
+            else this.removeListener('timeout', cb);
+        }
+        if (!(ms > 0)) return this;
+        this._active = Date.now();
+        (function wait(left) {
+            self._idleTimer = setTimeout(function() {
+                var rest = ms - (Date.now() - self._active);
+                if (rest > 0) { wait(rest); return; }
+                self._active = Date.now();
+                wait(ms);
+                self.emit('timeout');
+            }, left);
+        })(ms);
+        return this;
+    };
+
+    // (Small writes go at once and idle connections are the system's to keep.)
     Socket.prototype.setNoDelay = function() { return this; };
     Socket.prototype.setKeepAlive = function() { return this; };
-    Socket.prototype.setTimeout = function() { return this; };
-    Socket.prototype.pause = function() { return this; };
-    Socket.prototype.resume = function() { return this; };
-    Socket.prototype.ref = function() { return this; };
-    Socket.prototype.unref = function() { return this; };
+
+    // Whether it keeps the program going by being open.
+    function setRef(on) {
+        return function() {
+            this._unrefed = !on;
+            if (this._id >= 0) globalThis.__brokit_net_ref(this._id, on);
+            return this;
+        };
+    }
+    Socket.prototype.ref = setRef(true);
+    Socket.prototype.unref = setRef(false);
 
     // ── Server ───────────────────────────────────────────────────────────────
+
     function Server(options, connectionListener) {
+        if (!(this instanceof Server)) return new Server(options, connectionListener);
         EventEmitter.call(this);
         if (typeof options === 'function') {
             connectionListener = options;
             options = {};
         }
-        if (typeof connectionListener === 'function')
-            this.on('connection', connectionListener);
+        if (typeof connectionListener === 'function') this.on('connection', connectionListener);
         this._id = -1;
+        this._open = new Set();
+        this._closing = false;
+        this.allowHalfOpen = !!(options && options.allowHalfOpen);
         this.listening = false;
+        this.maxConnections = undefined;
         this._address = null;
     }
-    Server.prototype = Object.create(EventEmitter.prototype);
-    Server.prototype.constructor = Server;
+    node.inherits(Server, EventEmitter);
 
-    Server.prototype.listen = function(port, host, cb) {
-        if (typeof port === 'object' && port !== null) {
-            cb = host;
-            host = port.host;
-            port = port.port;
+    // listen(port[, host][, backlog][, cb]), listen(options[, cb])
+    Server.prototype.listen = function() {
+        var args = Array.prototype.slice.call(arguments), self = this;
+        var cb = typeof args[args.length - 1] === 'function' ? args.pop() : undefined;
+        var port = args[0], host = typeof args[1] === 'string' ? args[1] : undefined, signal;
+        if (port !== null && typeof port === 'object') { host = port.host; signal = port.signal; port = port.path !== undefined && port.port === undefined ? port.path : port.port; }
+        if (typeof port === 'string' && isNaN(port)) {
+            throw node.error(Error, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', 'net: named pipes and Unix sockets are not supported');
         }
-        if (typeof host === 'function') { cb = host; host = undefined; }
-        if (typeof cb === 'function') this.once('listening', cb);
-        if (this.listening) throw new Error('Server is already listening');
+        port = port === undefined || port === null ? 0 : Number(port);
+        if (!(port >= 0 && port < 65536)) {
+            throw node.error(RangeError, 'ERR_SOCKET_BAD_PORT', 'options.port should be >= 0 and < 65536. Received ' + String(args[0]) + '.');
+        }
+        if (this.listening) {
+            throw node.error(Error, 'ERR_SERVER_ALREADY_LISTEN', 'Listen method has been called more than once without closing.');
+        }
+        if (cb) this.once('listening', cb);
 
-        var self = this;
-        // Native default is 127.0.0.1 (loopback) when host is omitted.
-        this._id = (host === undefined)
-            ? globalThis.__brokit_net_tcp_listen(port | 0)
-            : globalThis.__brokit_net_tcp_listen(port | 0, String(host));
+        try {
+            // Native default is 127.0.0.1 (loopback) when host is omitted.
+            this._id = host === undefined || host === null
+                ? globalThis.__brokit_net_tcp_listen(port)
+                : globalThis.__brokit_net_tcp_listen(port, String(host));
+        } catch (e) {
+            if (e.code === kDenied) throw e;
+            e.syscall = 'listen';
+            e.address = host || '127.0.0.1';
+            e.port = port;
+            if (e.code) e.message = 'listen ' + e.code + ': ' + e.message;
+            node.tick(function() { self.emit('error', e); });
+            return this;
+        }
         this.listening = true;
+        this._closing = false;
         var info = globalThis.__brokit_net_info(this._id);
-        this._address = info ? {
-            address: info.localAddress,
-            port: info.localPort,
-            family: info.localAddress && info.localAddress.indexOf(':') >= 0
-                ? 'IPv6' : 'IPv4'
-        } : null;
-
-        globalThis.__brokit_net_register(this._id, function(ev) {
-            if (ev.type === 'accept') {
-                var sock = new Socket();
-                sock.server = self;
-                sock._attach(ev.connId, true);
-                self.emit('connection', sock);
-            } else if (ev.type === 'error') {
-                self.emit('error', globalThis.__brokit_net_error(ev));
-            } else if (ev.type === 'close') {
-                globalThis.__brokit_net_unregister(self._id);
-                self._id = -1;
-                self.listening = false;
-                self.emit('close');
-            }
-        });
-
-        // Node emits 'listening' asynchronously.
-        Promise.resolve().then(function() {
-            if (self.listening) self.emit('listening');
-        });
+        this._address = info ? { address: info.localAddress, family: family(info.localAddress), port: info.localPort } : null;
+        globalThis.__brokit_net_register(this._id, function(ev) { self._onwire(ev); });
+        if (this._unrefed) globalThis.__brokit_net_ref(this._id, false);
+        if (signal) {
+            if (signal.aborted) node.tick(function() { self.close(); });
+            else signal.addEventListener('abort', function() { self.close(); }, { once: true });
+        }
+        node.tick(function() { if (self.listening) self.emit('listening'); });
         return this;
+    };
+
+    Server.prototype._accepted = function() { return new Socket({ allowHalfOpen: this.allowHalfOpen }); };
+
+    Server.prototype._onwire = function(ev) {
+        if (ev.type === 'accept') {
+            if (this.maxConnections !== undefined && this._open.size >= this.maxConnections) {
+                globalThis.__brokit_net_close(ev.connId);
+                this.emit('drop', { remoteAddress: ev.address, remotePort: ev.port });
+                return;
+            }
+            var sock = this._accepted();
+            sock.server = this;
+            this._open.add(sock);
+            sock._attach(ev.connId, true);
+            this.emit('connection', sock);
+        } else if (ev.type === 'error') {
+            this.emit('error', globalThis.__brokit_net_error(ev));
+        } else if (ev.type === 'close') {
+            globalThis.__brokit_net_unregister(this._id);
+            this._id = -1;
+            this.listening = false;
+            this._address = null;
+            this._closing = true;
+            this._gone(null);
+        }
+    };
+    // 'close' is when the port is given up and the last connection is gone.
+    Server.prototype._gone = function(sock) {
+        if (sock) this._open.delete(sock);
+        if (!this._closing || this._id >= 0 || this._open.size) return;
+        this._closing = false;
+        this.emit('close');
     };
 
     Server.prototype.close = function(cb) {
+        var self = this;
+        if (this._id < 0) {
+            if (typeof cb === 'function') {
+                if (this._closing) this.once('close', cb);
+                else node.tick(function() { cb.call(self, node.error(Error, 'ERR_SERVER_NOT_RUNNING', 'Server is not running.')); });
+            }
+            return this;
+        }
         if (typeof cb === 'function') this.once('close', cb);
-        if (this._id >= 0) globalThis.__brokit_net_close(this._id);
+        this.listening = false;
+        globalThis.__brokit_net_close(this._id);
         return this;
     };
-
-    Server.prototype.address = function() { return this._address; };
-    Server.prototype.ref = function() { return this; };
-    Server.prototype.unref = function() { return this; };
-
-    // ── Module surface ───────────────────────────────────────────────────────
-    function createServer(options, connectionListener) {
-        return new Server(options, connectionListener);
+    if (Symbol.asyncDispose) {
+        Server.prototype[Symbol.asyncDispose] = function() {
+            var self = this;
+            return new Promise(function(resolve) { self.close(function() { resolve(); }); });
+        };
     }
 
-    function connect(port, host, cb) {
-        var sock = new Socket();
-        return sock.connect(port, host, cb);
+    Server.prototype.address = function() { return this._address; };
+    Server.prototype.getConnections = function(cb) {
+        var n = this._open.size;
+        node.tick(function() { cb(null, n); });
+        return this;
+    };
+    Server.prototype.ref = setRef(true);
+    Server.prototype.unref = setRef(false);
+
+    // ── Module surface ───────────────────────────────────────────────────────
+
+    function connect() {
+        var a = connectArgs(arguments), sock = new Socket(a.options);
+        return a.cb ? sock.connect(a.options, a.cb) : sock.connect(a.options);
     }
 
     function isIPv4(s) {
-        if (typeof s !== 'string') return false;
-        var parts = s.split('.');
-        if (parts.length !== 4) return false;
-        for (var i = 0; i < 4; i++) {
-            if (!/^\d{1,3}$/.test(parts[i])) return false;
-            var n = +parts[i];
-            if (n > 255) return false;
-            if (parts[i].length > 1 && parts[i][0] === '0') return false;
-        }
-        return true;
+        return typeof s === 'string' && /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?!$)|$)){4}$/.test(s);
     }
 
     function isIPv6(s) {
         if (typeof s !== 'string' || s.indexOf(':') < 0) return false;
-        // Pragmatic check: hex groups and at most one '::'.
-        if ((s.match(/::/g) || []).length > 1) return false;
-        return /^[0-9a-fA-F:.]+$/.test(s);
+        s = s.replace(/%[0-9a-zA-Z._~-]+$/, '');
+        var tail = /^(.*:)([^:]*\..*)$/.exec(s);
+        if (tail) {
+            if (!isIPv4(tail[2])) return false;
+            s = tail[1] + '0:0';
+        }
+        var halves = s.split('::');
+        if (halves.length > 2) return false;
+        var groups = halves.join(':').split(':').filter(function(g, i, all) { return g !== '' || (halves.length === 1); });
+        if (!groups.every(function(g) { return /^[0-9a-fA-F]{1,4}$/.test(g); })) return false;
+        return halves.length === 2 ? groups.length < 8 && !/^:[^:]|[^:]:$/.test(s) : groups.length === 8;
     }
 
     function isIP(s) { return isIPv4(s) ? 4 : (isIPv6(s) ? 6 : 0); }
 
-    var netModule = {
+    globalThis.__brokit_modules['net'] = {
         Socket: Socket,
+        Stream: Socket,
         Server: Server,
-        createServer: createServer,
+        createServer: function(options, connectionListener) { return new Server(options, connectionListener); },
         createConnection: connect,
         connect: connect,
         isIP: isIP,
         isIPv4: isIPv4,
-        isIPv6: isIPv6
+        isIPv6: isIPv6,
+        getDefaultAutoSelectFamily: function() { return false; },
+        setDefaultAutoSelectFamily: function() {}
     };
-
-    globalThis.__brokit_modules = globalThis.__brokit_modules || {};
-    globalThis.__brokit_modules['net'] = netModule;
+    Object.defineProperty(globalThis.__brokit_modules['net'], '__connectArgs', { value: connectArgs });
 })();

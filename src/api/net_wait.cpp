@@ -126,11 +126,15 @@ bool waitForNetEvents(double timeoutMs)
             addFd(h->fd, rfds, hasRead);
             break;
         case NetHandle::Kind::TcpConn:
+            // (curl may hold decrypted bytes the socket no longer shows, and
+            // the handshake waits on what only curl knows.)
+            if (h->tls) timeoutMs = (std::min)(timeoutMs, h->connecting ? 5.0 : 20.0);
+            if (h->connecting && h->tls) break;
             if (h->connecting) {
                 addFd(h->fd, wfds, hasWrite);
                 addFd(h->fd, efds, hasExcept);
             } else {
-                if (!h->peerEof) addFd(h->fd, rfds, hasRead);
+                if (!h->peerEof && !h->paused) addFd(h->fd, rfds, hasRead);
                 if (!h->outBuf.empty()) addFd(h->fd, wfds, hasWrite);
             }
             break;

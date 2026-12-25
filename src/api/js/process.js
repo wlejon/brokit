@@ -4,7 +4,11 @@
 
     // process.nextTick(fn, ...args) — schedule via the microtask queue
     process.nextTick = function(fn) {
-        if (typeof fn !== 'function') return;
+        if (typeof fn !== 'function') {
+            var err = new TypeError('The "callback" argument must be of type function. Received ' + (fn === null ? 'null' : typeof fn));
+            err.code = 'ERR_INVALID_ARG_TYPE';
+            throw err;
+        }
         var args = Array.prototype.slice.call(arguments, 1);
         queueMicrotask(function() { fn.apply(null, args); });
     };
@@ -29,26 +33,36 @@
     };
     process.hrtime = hrtime;
 
-    // process.stdout / process.stderr
-    process.stdout = {
-        write: function(s) {
-            console.log(String(s).replace(/\n$/, ''));
-            return true;
-        },
-        isTTY: false,
-        fd: 1
-    };
-    process.stderr = {
-        write: function(s) {
-            console.error(String(s).replace(/\n$/, ''));
-            return true;
-        },
-        isTTY: false,
-        fd: 2
-    };
+    // (stdin, stdout, stderr, emitWarning, memoryUsage and the rest are in
+    // node_process.js, loaded when one of them is first read.)
 
-    // process.emitWarning — no-op
-    process.emitWarning = function() {};
+    // process.exit(code): 'exit' is told first, once, and may change the code
+    // through process.exitCode.
+    var endProcess = process.exit;
+    var exiting = false;
+    process.exitCode = undefined;
+    process.exit = function(code) {
+        if (code !== undefined) process.exitCode = code;
+        if (!exiting) {
+            exiting = true;
+            process.emit('exit', Number(process.exitCode) || 0);
+        }
+        endProcess(Number(process.exitCode) || 0);
+    };
+    process.reallyExit = endProcess;
+
+    // For a host whose program has nothing left to do: 'beforeExit' (whose
+    // listeners may start something: the host looks again), then with `last`
+    // 'exit'. Answers the process's exit code.
+    globalThis.__brokit_process_end = function(last) {
+        if (!last) {
+            process.emit('beforeExit', Number(process.exitCode) || 0);
+        } else if (!exiting) {
+            exiting = true;
+            process.emit('exit', Number(process.exitCode) || 0);
+        }
+        return Number(process.exitCode) || 0;
+    };
 
     // Event emitter semantics for process
     var _events = Object.create(null);

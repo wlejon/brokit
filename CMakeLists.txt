@@ -97,8 +97,8 @@ if(NOT TARGET libcurl_static)
     bro_dependency(curl GITHUB curl/curl REF 527573490eb2564b3d7c9dd51d8bff963b5d6303 THIRD_PARTY TARGET libcurl_static)
 endif()
 
-# miniz — amalgamation build (single file, no submodule); DEFLATE backend
-# for CompressionStream / DecompressionStream
+# miniz — amalgamation build (single file, no submodule), built only for a
+# host that links it (bro does); brokit's own codecs are in src/compress
 if(NOT TARGET miniz)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniz/CMakeLists.txt")
         add_subdirectory(third_party/miniz EXCLUDE_FROM_ALL)

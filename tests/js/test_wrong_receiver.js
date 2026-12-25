@@ -18,30 +18,30 @@ var reader = new FileReader();
 var codec = globalThis.__brokit_compression.create('compress', 'gzip');
 
 // ---- Blob methods on other handles ----
-var blobMethods = ['slice', 'arrayBuffer', 'text', 'bytes'];
 var notBlobs = [reader, codec];
-for (var i = 0; i < blobMethods.length; i++) {
-    var m = Blob.prototype[blobMethods[i]];
-    if (typeof m !== 'function') continue;
-    for (var j = 0; j < notBlobs.length; j++) {
-        (function (m, r, name) {
-            var err = null;
-            try {
-                var p = m.call(r);
-                if (p && typeof p.then === 'function') p.then(null, function () {});
-            } catch (e) { err = e; }
-            assert(err instanceof TypeError, 'Blob.' + name + ' on a foreign handle threw ' + err);
-        })(m, notBlobs[j], blobMethods[i]);
-    }
-}
+['slice', 'stream', 'textStream'].forEach(function (name) {
+    notBlobs.forEach(function (r) {
+        expectTypeError(function () { Blob.prototype[name].call(r); }, 'Blob.' + name + ' on a foreign handle');
+    });
+});
+// A method that answers with a promise answers with a rejected one.
+['arrayBuffer', 'text', 'bytes'].forEach(function (name) {
+    notBlobs.forEach(function (r) {
+        Blob.prototype[name].call(r).then(function () {
+            assert(false, 'Blob.' + name + ' read a foreign handle');
+        }, function (e) {
+            assert(e instanceof TypeError, 'Blob.' + name + ' on a foreign handle rejected with ' + e);
+        });
+    });
+});
 // A File is still a Blob.
 assertEqual(Blob.prototype.slice.call(file, 0, 4).size, 4, 'Blob.slice on a File');
 var sizeGet = Object.getOwnPropertyDescriptor(Blob.prototype, 'size').get;
 assertEqual(sizeGet.call(file), 10, 'Blob size getter on a File');
-assertEqual(sizeGet.call(codec), 0, 'Blob size getter on a codec');
+expectTypeError(function () { sizeGet.call(codec); }, 'Blob size getter on a codec');
 var nameGet = Object.getOwnPropertyDescriptor(File.prototype, 'name').get;
-assertEqual(nameGet.call(blob), '', 'File name getter on a Blob');
-assertEqual(nameGet.call(codec), '', 'File name getter on a codec');
+expectTypeError(function () { nameGet.call(blob); }, 'File name getter on a Blob');
+expectTypeError(function () { nameGet.call(codec); }, 'File name getter on a codec');
 
 // ---- FileReader methods on other handles ----
 var readerMethods = ['readAsArrayBuffer', 'readAsText', 'readAsBinaryString', 'readAsDataURL', 'abort'];
@@ -55,16 +55,14 @@ for (var i = 0; i < readerMethods.length; i++) {
     }
 }
 var rsGet = Object.getOwnPropertyDescriptor(FileReader.prototype, 'readyState').get;
-assertEqual(rsGet.call(codec), 0, 'readyState getter on a codec');
+expectTypeError(function () { rsGet.call(codec); }, 'readyState getter on a codec');
 var resultGet = Object.getOwnPropertyDescriptor(FileReader.prototype, 'result').get;
-assertEqual(resultGet.call(blob), null, 'result getter on a Blob');
+expectTypeError(function () { resultGet.call(blob); }, 'result getter on a Blob');
 
-// A FileReader given a non-Blob reports it rather than reading the payload.
+// A FileReader given a non-Blob refuses it rather than reading the payload.
 var badRead = new FileReader();
-var badReadDone = new Promise(function (resolve) {
-    badRead.onloadend = function () { resolve(badRead.error); };
-});
-badRead.readAsText(codec);
+expectTypeError(function () { badRead.readAsText(codec); }, 'readAsText of a codec');
+assertEqual(badRead.readyState, 0, 'and no read was started');
 
 // ---- the compression codec on other handles ----
 var codecProto = Object.getPrototypeOf(codec);
@@ -88,9 +86,6 @@ async function testSubtle() {
             assert(err !== null, 'subtle op ' + j + ' accepted a foreign handle as a key');
         }
     }
-    var badReadErr = await badReadDone;
-    assert(badReadErr !== null && badReadErr.name === 'NotFoundError',
-           'readAsText of a codec reports NotFoundError');
 }
 
 testSubtle().catch(function (e) {

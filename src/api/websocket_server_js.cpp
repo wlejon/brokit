@@ -1,13 +1,11 @@
 #include "api/api.h"
-#include "embed/embed.h"
-
-extern "C" void bronze_websocket_server_main();
+#include "api/node_natives.h"
 
 namespace brokit::api {
 
 void installWebSocketServerJS()
 {
-    bronze::embed::runEntry(bronze_websocket_server_main);
+    deferNodeModule("websocket-server", "net websocket_deflate websocket_server", "WebSocketServer");
 }
 
 } // namespace brokit::api

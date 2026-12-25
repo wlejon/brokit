@@ -73,7 +73,7 @@ assert(typeof process.hrtime.bigint() === 'bigint', 'process.hrtime.bigint() ret
 assert(typeof process.stdout === 'object', 'process.stdout exists');
 assertEqual(process.stdout.write('hi'), true, 'process.stdout.write returns true');
 assertEqual(process.stdout.fd, 1, 'process.stdout.fd is 1');
-assertEqual(process.stdout.isTTY, false, 'process.stdout.isTTY is false');
+assertEqual(process.stdout.isTTY, require('tty').isatty(1), 'process.stdout.isTTY says whether it is a terminal');
 assert(typeof process.stderr === 'object', 'process.stderr exists');
 assertEqual(process.stderr.write('oops'), true, 'process.stderr.write returns true');
 assertEqual(process.stderr.fd, 2, 'process.stderr.fd is 2');

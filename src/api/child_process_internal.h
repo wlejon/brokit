@@ -60,8 +60,8 @@ struct ChildHandle {
     int exitCode = -1;
     std::string signal;
 
-    // --- stdio: 'pipe' state (all unused when the child was spawned with the
-    // default stdio: 'ignore') ---
+    // --- stdio: 'pipe' state (all unused when the child was spawned without
+    // pipes) ---
     bool piped = false;
     PipeBuf out, err;
     std::thread outThread, errThread;

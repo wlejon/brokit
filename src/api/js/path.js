@@ -50,7 +50,7 @@
         if (typeof p !== 'string') return false;
         if (isWindows) {
             return (p.length >= 3 && p[1] === ':' && (p[2] === '/' || p[2] === '\\')) ||
-                   p.charAt(0) === '\\';
+                   p.charAt(0) === '\\' || p.charAt(0) === '/';
         }
         return p.charAt(0) === '/';
     };

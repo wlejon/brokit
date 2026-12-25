@@ -4,7 +4,7 @@
 // class shells over TransformStream.
 //
 // Formats: "gzip" (RFC 1952), "deflate" (ZLIB-wrapped, RFC 1950),
-// "deflate-raw" (raw DEFLATE, RFC 1951).
+// "deflate-raw" (raw DEFLATE, RFC 1951), "brotli" (RFC 7932), "zstd" (RFC 8878).
 (function() {
     'use strict';
 
@@ -26,9 +26,11 @@
         throw new TypeError('chunk must be a BufferSource (ArrayBuffer or ArrayBufferView)');
     }
 
+    var FORMATS = ['gzip', 'deflate', 'deflate-raw', 'brotli', 'zstd'];
+
     function makeCodecTransform(mode, format) {
         format = String(format);
-        if (format !== 'gzip' && format !== 'deflate' && format !== 'deflate-raw') {
+        if (FORMATS.indexOf(format) < 0) {
             throw new TypeError("Unsupported compression format: '" + format + "'");
         }
         var codec = globalThis.__brokit_compression.create(mode, format);

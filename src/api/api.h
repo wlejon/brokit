@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -133,8 +134,22 @@ void resetPageState();
 /// The `globalThis.__brokit_modules` registry that `require()` consults.
 /// Idempotent; run it before any installer that registers a module.
 void installModuleRegistry();
-/// `require()` itself. Run it last, after every module it should find.
+/// `require()` itself. Run it last, after every module it should find; it runs
+/// installNodeModules for what was installed before it.
 void installRequire();
+/// The names of Node's modules (assert, stream, tls, node:test, ...), each of
+/// whose code runs when it is first required (node_modules.cpp). Idempotent:
+/// the installers that need it, and installRequire, run it themselves.
+void installNodeModules();
+/// Let AsyncLocalStorage's stores cross `await` and `then` on this thread,
+/// which takes the thread's one set of job-context hooks (embed.h
+/// setJobContextHooks) once async_hooks is first loaded. A host with hooks of
+/// its own gives them here in place of setting them, and both run. A host that
+/// never calls this keeps whatever hooks it set, and stores cross timers and
+/// callbacks only. installAll calls it.
+void enableAsyncContext(bronze::embed::JobContextCapture hostCapture = nullptr,
+                        bronze::embed::JobContextSwitch hostEnter = nullptr,
+                        bronze::embed::JobContextSwitch hostLeave = nullptr);
 void installConsole();
 void installTimers();
 void installURL();
@@ -185,9 +200,20 @@ void installChildProcess();
 void installStorage();
 void setStoragePath(const std::string& path);
 void cleanupStorage();
+/// IndexedDB: the store (one SQLite file a database, under setIndexedDBPath)
+/// and the JavaScript over it. Requires installBlob, installStructuredClone
+/// and timers.
 void installIndexedDB();
 void installIndexedDBJS();
+/// The folder this thread's databases are in.
 void setIndexedDBPath(const std::string& path);
+/// Set before installIndexedDB: how another thread, or another realm of this
+/// one, has the realm being installed look at its databases again (another
+/// realm wants a version change, or closed the connection it waited for).
+/// Called on any thread; it runs `pump` in that realm. Without one the realm
+/// asks now and then while it waits.
+void setIndexedDBWaker(std::function<void(std::function<void()> pump)> waker);
+/// Closes this thread's databases, rolling back what was not committed.
 void cleanupIndexedDB();
 void installWritableStream();
 void installWebSocket();
@@ -243,6 +269,10 @@ void installEventTarget();
 void installMessageChannel();
 void installBuffer();
 void installCompression();
+/// require('zlib') as Node's module: gzip, zlib, DEFLATE, Brotli and Zstandard
+/// (compress/stream.h). Requires installEvents and installBuffer; the http
+/// module's `decompress` option needs it.
+void installZlib();
 void installEvents();
 void installUtil();
 #ifdef BROKIT_HAS_IMAGE
@@ -292,6 +322,18 @@ bool blobBytes(bronze::Value val, const uint8_t** data,
 bronze::Value makeFileOnDisk(const std::string& path, const std::string& name,
                              const std::string& type, double lastModified,
                              uint64_t size);
+
+/// What a File has over a Blob. fileFacts answers false for anything else.
+struct FileFacts {
+    std::string name;
+    double lastModified = 0;
+    std::string webkitRelativePath;
+};
+bool fileFacts(bronze::Value val, FileFacts& out);
+
+/// A Blob, and a File, of those bytes (copied).
+bronze::Value makeBlob(std::span<const uint8_t> bytes, const std::string& type);
+bronze::Value makeFile(std::span<const uint8_t> bytes, const std::string& type, const FileFacts& facts);
 
 /// Set the `webkitRelativePath` of a File value — what a host fills in when it
 /// builds the File for an entry of a dropped directory. Returns false if

@@ -1,19 +1,30 @@
+// The blob: URLs of URL.createObjectURL.
 (function() {
-    var _blobRegistry = new Map();
-    var _counter = 0;
+    'use strict';
 
-    URL.createObjectURL = function(blob) {
-        var id = 'blob:brokit/' + (++_counter) + '-' + Date.now();
-        _blobRegistry.set(id, blob);
-        return id;
+    const web = globalThis.__brokit_web;
+    const { URL } = globalThis;
+    const blobs = new Map();
+    let counter = 0;
+
+    function mint(blob) {
+        const url = 'blob:brokit/' + (++counter) + '-' + Date.now();
+        blobs.set(url, blob);
+        return url;
+    }
+
+    URL.createObjectURL = function createObjectURL(blob) {
+        web.idl.needArgs(arguments, 1, 'URL.createObjectURL');
+        if (web.blobSize(blob) < 0) throw new TypeError('URL.createObjectURL: the argument must be a Blob or a File');
+        return mint(blob);
+    };
+    URL.revokeObjectURL = function revokeObjectURL(url) {
+        web.idl.needArgs(arguments, 1, 'URL.revokeObjectURL');
+        blobs.delete(`${url}`);
     };
 
-    URL.revokeObjectURL = function(url) {
-        _blobRegistry.delete(url);
-    };
-
-    // Internal: retrieve a Blob by its object URL (used by fetch, img loading, etc.)
-    globalThis.__brokit_getBlobByURL = function(url) {
-        return _blobRegistry.get(url) || null;
-    };
+    // The Blob of an object URL, or null (what fetch, image loading and such ask).
+    const blobAt = (url) => blobs.get(url) || null;
+    globalThis.__brokit_getBlobByURL = blobAt;
+    web.objectUrls = { mint, blobAt, drop: (url) => { blobs.delete(url); } };
 })();

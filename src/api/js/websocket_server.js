@@ -8,8 +8,8 @@
 //
 // v1 scope (documented in bro's docs/brokit-api.js):
 //   - No TLS (no wss:// serving) — the client side already supports wss://.
-//   - No permessage-deflate; a client offering it gets plain frames (the
-//     extension is simply not acknowledged, which RFC 7692 permits).
+//   - permessage-deflate (RFC 7692, websocket_deflate.js) for the clients that
+//     offer it, unless options.perMessageDeflate is false.
 //   - Subprotocols are not negotiated (Sec-WebSocket-Protocol is ignored).
 //   - Client→server frames MUST be masked (RFC 6455 §5.1) — unmasked input
 //     fails the connection with 1002. Server→client frames are never masked.
@@ -94,7 +94,8 @@
         return out;
     }
 
-    // Server→client frame: FIN always set, never masked.
+    // Server→client frame: FIN always set, never masked. `opcode` may have
+    // RSV1 (0x40) with it, for a compressed message.
     function encodeFrame(opcode, payload) {
         var len = payload.length;
         var head;
@@ -143,6 +144,8 @@
         this._recvBuf = null;      // unparsed bytes
         this._fragOpcode = 0;      // in-progress fragmented message opcode
         this._fragData = null;
+        this._fragPacked = false;  // it is compressed
+        this._deflate = null;      // permessage-deflate's codec, where it was agreed to
         this._closeSent = false;
         this._closeRcvd = false;
         this._closeCode = 0;
@@ -210,10 +213,11 @@
             payload = new TextEncoder().encode(String(data));
             opcode = 0x1;
         }
-        this._socket.write(encodeFrame(opcode, payload));
+        var packed = this._deflate ? this._deflate.pack(payload) : null;
+        this._socket.write(packed ? encodeFrame(0x40 | opcode, packed) : encodeFrame(opcode, payload));
     };
 
-    ServerWebSocket.prototype.close = function(code, reason) {
+    ServerWebSocket.prototype.close= function(code, reason) {
         if (this.readyState === CLOSING || this.readyState === CLOSED) return;
         this._startClose(code === undefined ? 1000 : code, reason || '', true);
     };
@@ -283,7 +287,19 @@
         this._dispatch(ev);
     };
 
-    ServerWebSocket.prototype._deliver = function(opcode, data) {
+    ServerWebSocket.prototype._deliver = function(opcode, data, packed) {
+        if (packed) {
+            try {
+                data = this._deflate.unpack(data, MAX_MESSAGE);
+            } catch (e) {
+                this._fail(1007, 'damaged compression in a message');
+                return;
+            }
+            if (data === undefined) {
+                this._fail(1009, 'message too big');
+                return;
+            }
+        }
         if (opcode === 0x1) { // text
             var text;
             try {
@@ -350,8 +366,10 @@
             var len = b1 & 0x7F;
             var off = 2;
 
-            if (rsv !== 0) {
-                this._fail(1002, 'RSV bits set (no extension negotiated)');
+            // (RSV1 says that a message is compressed, on its first frame.)
+            var packed = rsv === 0x40 && this._deflate !== null && (opcode === 0x1 || opcode === 0x2);
+            if (rsv !== 0 && !packed) {
+                this._fail(1002, 'RSV bits set that mean nothing');
                 return;
             }
             if (!masked) {
@@ -413,7 +431,7 @@
                     var fdata = this._fragData;
                     this._fragOpcode = 0;
                     this._fragData = null;
-                    this._deliver(fop, fdata);
+                    this._deliver(fop, fdata, this._fragPacked);
                 }
             } else if (opcode === 0x1 || opcode === 0x2) {
                 if (this._fragOpcode !== 0) {
@@ -421,9 +439,10 @@
                     return;
                 }
                 if (fin) {
-                    this._deliver(opcode, payload);
+                    this._deliver(opcode, payload, packed);
                 } else {
                     this._fragOpcode = opcode;
+                    this._fragPacked = packed;
                     this._fragData = payload;
                 }
             } else {
@@ -447,6 +466,10 @@
 
         var self = this;
         this.clients = [];
+        // false, or { level, threshold, serverNoContextTakeover,
+        // clientNoContextTakeover, serverMaxWindowBits }.
+        this._deflateOptions = options.perMessageDeflate === false || !globalThis.__brokit_zlib
+            ? null : Object(options.perMessageDeflate === undefined ? {} : options.perMessageDeflate);
 
         this._server = net.createServer(function(socket) {
             self._onTcpConnection(socket);
@@ -526,12 +549,20 @@
 
             var keyBytes = new TextEncoder().encode(request.key + GUID);
             var accept = bytesToBase64(sha1(keyBytes));
+            var agreed = self._deflateOptions
+                ? globalThis.__brokit_ws_deflate.negotiate(request.headers['sec-websocket-extensions'], self._deflateOptions)
+                : null;
             socket.write('HTTP/1.1 101 Switching Protocols\r\n' +
                          'Upgrade: websocket\r\n' +
                          'Connection: Upgrade\r\n' +
-                         'Sec-WebSocket-Accept: ' + accept + '\r\n\r\n');
+                         'Sec-WebSocket-Accept: ' + accept + '\r\n' +
+                         (agreed ? 'Sec-WebSocket-Extensions: ' + agreed.answer + '\r\n' : '') + '\r\n');
 
             ws = new ServerWebSocket(socket, request);
+            if (agreed) {
+                ws._deflate = agreed.codec;
+                ws.extensions = agreed.answer;
+            }
             self.clients.push(ws);
             socket.on('close', function() {
                 var idx = self.clients.indexOf(ws);

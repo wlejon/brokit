@@ -35,19 +35,28 @@ else()
     bronze_compile_js(structuredclone    bronze_structuredclone_main)
     bronze_compile_js(timers             bronze_timers_main)
     bronze_compile_js(console_time       bronze_console_time_main)
+    bronze_compile_js(webidl             bronze_webidl_main)
+    bronze_compile_js(url_class          bronze_url_class_main)
+    bronze_compile_js(url_pattern        bronze_url_pattern_main)
     bronze_compile_js(url                bronze_url_main)
     bronze_compile_js(encoding           bronze_encoding_main)
     bronze_compile_js(treewalker         bronze_treewalker_main)
+    bronze_compile_js(blob               bronze_blob_main)
     bronze_compile_js(url_object         bronze_url_object_main)
     bronze_compile_js(path               bronze_path_main)
     bronze_compile_js(readable_stream    bronze_readable_stream_main)
+    bronze_compile_js(readable_byte_stream bronze_readable_byte_stream_main)
+    bronze_compile_js(stream_pipe        bronze_stream_pipe_main)
+    bronze_compile_js(transform_stream   bronze_transform_stream_main)
     bronze_compile_js(fs                 bronze_fs_main)
     bronze_compile_js(child_process      bronze_child_process_main)
     bronze_compile_js(indexeddb          bronze_indexeddb_main)
+    bronze_compile_js(indexeddb_store    bronze_indexeddb_store_main)
     bronze_compile_js(writable_stream    bronze_writable_stream_main)
     bronze_compile_js(websocket          bronze_websocket_main)
     bronze_compile_js(eventsource        bronze_eventsource_main)
     bronze_compile_js(formdata           bronze_formdata_main)
+    bronze_compile_js(fetch_body         bronze_fetch_body_main)
     bronze_compile_js(fetch_classes      bronze_fetch_classes_main)
     bronze_compile_js(xhr                bronze_xhr_main)
     bronze_compile_js(base64             bronze_base64_main)
@@ -61,6 +70,7 @@ else()
     bronze_compile_js(events             bronze_events_main)
     bronze_compile_js(util               bronze_util_main)
     bronze_compile_js(compression        bronze_compression_main)
+    bronze_compile_js(zlib               bronze_zlib_main)
     bronze_compile_js(net                bronze_net_main)
     bronze_compile_js(dgram              bronze_dgram_main)
     bronze_compile_js(websocket_server   bronze_websocket_server_main)
@@ -68,6 +78,54 @@ else()
     bronze_compile_js(sqlite             bronze_sqlite_main)
     bronze_compile_js(crypto_node        bronze_crypto_node_main)
     bronze_compile_js(download           bronze_download_main)
+    bronze_compile_js(http_server        bronze_http_server_main)
+    bronze_compile_js(http_client        bronze_http_client_main)
+    bronze_compile_js(http_serve         bronze_http_serve_main)
+    bronze_compile_js(websocket_deflate  bronze_websocket_deflate_main)
+    bronze_compile_js(archive            bronze_archive_main)
+    # Node's modules, each run when it is first asked for (node_modules.cpp).
+    bronze_compile_js(node_modules       bronze_node_modules_main)
+    bronze_compile_js(node_stream        bronze_node_stream_main)
+    bronze_compile_js(node_stream_writable bronze_node_stream_writable_main)
+    bronze_compile_js(node_stream_ops    bronze_node_stream_ops_main)
+    bronze_compile_js(node_string_decoder bronze_node_string_decoder_main)
+    bronze_compile_js(node_querystring   bronze_node_querystring_main)
+    bronze_compile_js(node_inspect       bronze_node_inspect_main)
+    bronze_compile_js(node_compare       bronze_node_compare_main)
+    bronze_compile_js(node_util          bronze_node_util_main)
+    bronze_compile_js(node_events        bronze_node_events_main)
+    bronze_compile_js(node_assert        bronze_node_assert_main)
+    bronze_compile_js(node_path          bronze_node_path_main)
+    bronze_compile_js(node_url           bronze_node_url_main)
+    bronze_compile_js(node_async_hooks   bronze_node_async_hooks_main)
+    bronze_compile_js(node_diagnostics   bronze_node_diagnostics_main)
+    bronze_compile_js(node_perf_hooks    bronze_node_perf_hooks_main)
+    bronze_compile_js(node_timers        bronze_node_timers_main)
+    bronze_compile_js(node_fs            bronze_node_fs_main)
+    bronze_compile_js(node_fs_streams    bronze_node_fs_streams_main)
+    bronze_compile_js(node_process       bronze_node_process_main)
+    bronze_compile_js(node_tty           bronze_node_tty_main)
+    bronze_compile_js(node_readline      bronze_node_readline_main)
+    bronze_compile_js(node_vm            bronze_node_vm_main)
+    bronze_compile_js(node_module        bronze_node_module_main)
+    bronze_compile_js(node_tls           bronze_node_tls_main)
+    bronze_compile_js(node_https         bronze_node_https_main)
+    bronze_compile_js(node_dns           bronze_node_dns_main)
+    bronze_compile_js(node_worker_threads bronze_node_worker_threads_main)
+    bronze_compile_js(node_test_mock     bronze_node_test_mock_main)
+    bronze_compile_js(node_test          bronze_node_test_main)
+    bronze_compile_js(node_console       bronze_node_console_main)
+    bronze_compile_js(node_punycode      bronze_node_punycode_main)
+    bronze_compile_js(node_v8            bronze_node_v8_main)
+    bronze_compile_js(node_crypto_keys   bronze_node_crypto_keys_main)
+    bronze_compile_js(node_crypto_cipher bronze_node_crypto_cipher_main)
+    bronze_compile_js(node_x509          bronze_node_x509_main)
+    # brokit.mail and brokit.calendar, loaded the same way.
+    foreach(_js mail_bytes mail_header mail_mime mail_text mail_build mail_wire mail_imap_data mail_imap
+                mail_smtp mail_pop3 mail_http mail_jmap mail_files calendar_text calendar_zone
+                calendar_rrule calendar_events calendar_meet calendar_vcard calendar_dav)
+        bronze_compile_js(${_js} bronze_${_js}_main)
+    endforeach()
 endif()
 
 ## ── Library ──────────────────────────────────────────────────────────────────
@@ -79,9 +137,19 @@ set(BROKIT_API_SOURCES
     console.cpp
     timers.cpp
     url.cpp
+    url_parser.cpp
+    idna.cpp
+    text_codec.cpp
     crypto.cpp
-    crypto_subtle.cpp
+    crypto_asym_der.cpp
+    crypto_asym_bcrypt.cpp
+    crypto_asym_openssl.cpp
+    crypto_subtle_args.cpp
+    crypto_subtle_key.cpp
+    crypto_subtle_methods.cpp
     crypto_subtle_kdf.cpp
+    crypto_cipher.cpp
+    crypto_keys.cpp
     crypto_hash.cpp
     download.cpp
     download_core.cpp
@@ -96,7 +164,9 @@ set(BROKIT_API_SOURCES
     path.cpp
     storage.cpp
     indexeddb.cpp
+    indexeddb_codec.cpp
     indexeddb_js.cpp
+    indexeddb_turns.cpp
     readable_stream.cpp
     fetch.cpp
     fetch_response.cpp
@@ -112,6 +182,7 @@ set(BROKIT_API_SOURCES
     child_process_spawn.cpp
     writable_stream.cpp
     websocket.cpp
+    websocket_frames.cpp
     websocket_js.cpp
     eventsource.cpp
     formdata.cpp
@@ -125,6 +196,8 @@ set(BROKIT_API_SOURCES
     events.cpp
     util.cpp
     compression.cpp
+    zlib.cpp
+    archive_js.cpp
     net.cpp
     net_wait.cpp
     net_js.cpp
@@ -133,6 +206,14 @@ set(BROKIT_API_SOURCES
     http_js.cpp
     sqlite.cpp
     sqlite_js.cpp
+    async_context.cpp
+    node_modules.cpp
+    node_fs.cpp
+    node_process.cpp
+    node_vm.cpp
+    node_tls.cpp
+    node_dns.cpp
+    calendar_zone.cpp
 )
 
 option(BROKIT_ENABLE_IMAGE "Build bro.image typed-array kernels" ON)
@@ -162,7 +243,7 @@ target_include_directories(brokit_api PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(brokit_api PUBLIC brokit_runtime)
 target_link_libraries(brokit_api PUBLIC libcurl_static)
 target_link_libraries(brokit_api PUBLIC sqlite3)
-target_link_libraries(brokit_api PRIVATE miniz)
+target_link_libraries(brokit_api PRIVATE brokit_compress)
 target_link_libraries(brokit_api PRIVATE llhttp)
 target_link_libraries(brokit_api PUBLIC bronze::runtime_shared)
 
@@ -180,6 +261,9 @@ if(WIN32)
 else()
     find_package(OpenSSL REQUIRED)
     target_link_libraries(brokit_api PUBLIC OpenSSL::Crypto)
+    # node_dns.cpp: res_query and dn_expand (glibc 2.34 and later have them in
+    # libc and keep an empty libresolv).
+    target_link_libraries(brokit_api PUBLIC resolv)
 endif()
 if(APPLE)
     target_link_libraries(brokit_api PUBLIC "-framework CoreServices" "-framework CoreFoundation")

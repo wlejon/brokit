@@ -33,8 +33,8 @@ rt.executePendingJobs();
 
 ## Highlights
 
-- **Web Platform**: `fetch`, `ReadableStream`/`WritableStream`/`TransformStream`, `WebSocket`, `EventSource`, `crypto.subtle` (including `PBKDF2`/`HKDF`), `TextEncoder`/`TextDecoder` (UTF-8, UTF-16LE/BE, Windows-1252/Latin-1), `URL`/`URLSearchParams`, `IndexedDB` (SQLite, with indexes/cursors/key ranges), `localStorage`/`sessionStorage`, `CompressionStream`, `EventTarget`, `MessageChannel`, `structuredClone`, `Blob`/`File`/`FileReader`, `FormData`, `XMLHttpRequest`.
-- **System (Node.js-style)**: `fs` (sync/async, fd & `FileHandle`), native `fs.watch` (`ReadDirectoryChangesW`/`inotify`/`FSEvents`), `child_process` (sync + async `spawn`), `http` (`node:http` over vendored `llhttp`), `sqlite` (`node:sqlite`), `crypto` (`node:crypto` incremental hashing/HMAC), `download` (resumable native HTTP/HTTPS file downloads with SHA-256 verification), `net`/`dgram`, `WebSocketServer`, `path`, `os`, `process`, `events`/`util`/`Buffer`, and `require` (`node:` prefix plus `.js`/`.ts`/`.json` files).
+- **Web Platform**: `fetch`, `ReadableStream`/`WritableStream`/`TransformStream`, `WebSocket`, `EventSource`, `crypto.subtle` (AES, HMAC, RSA, ECDSA/ECDH, Ed25519/X25519, PBKDF2/HKDF), `TextEncoder`/`TextDecoder` (UTF-8, UTF-16LE/BE, Windows-1252/Latin-1), `URL`/`URLSearchParams`, `IndexedDB` (SQLite, with indexes/cursors/key ranges), `localStorage`/`sessionStorage`, `CompressionStream`, `EventTarget`, `MessageChannel`, `structuredClone`, `Blob`/`File`/`FileReader`, `FormData`, `XMLHttpRequest`.
+- **System (Node.js-style)**: `fs` (sync/async, fd & `FileHandle`), native `fs.watch` (`ReadDirectoryChangesW`/`inotify`/`FSEvents`), `child_process` (sync + async `spawn`), `http` (`node:http` over vendored `llhttp`), `http-serve` (static files, ranges, compression, server-sent events), `zlib` (gzip, zlib, DEFLATE, Brotli and Zstandard, and xz, bzip2 and lz4), `archive` (tar, 7z, rar 5), `sqlite` (`node:sqlite`), `crypto` (`node:crypto` incremental hashing/HMAC), `download` (resumable native HTTP/HTTPS file downloads with SHA-256 verification), `net`/`dgram`, `WebSocketServer`, `path`, `os`, `process`, `events`/`util`/`Buffer`, and `require` (`node:` prefix plus `.js`/`.ts`/`.json` files).
 - **Procedural images (`bro.image`)**: typed-array image kernels (`reduce`, `map`, `combine`, `lookup`, `stencil`, `resample`, `gradient`, `alloc`) backed by `broimage` (gated by `BROKIT_ENABLE_IMAGE`, default `ON`).
 - **AOT-compiled & modular**: every API is independently installable; JS polyfills (`src/api/js/`) compile ahead of time into native object files via `bronze_compile_js`. Standalone Windows builds use the static CRT.
 
@@ -61,6 +61,7 @@ ctest --test-dir brokit/build -C Release --output-on-failure
 |---|---|
 | `src/runtime/` | `Runtime`: Bronze module compiler, `dlopen` loader, microtask pump |
 | `src/api/` | Modular C++ API installers (`HostClass` / `HostProxy` / `ObjectBuilder`) |
+| `src/compress/` | `brokit_compress`: streaming Brotli, Zstandard, DEFLATE, xz, bzip2 and lz4 codecs and readers of tar, 7z and rar 5, usable without the rest |
 | `src/api/js/` | JS polyfills compiled AOT with Bronze (`bronze_compile_js`) |
 | `tests/` & `tests/js/` | C++ harness (`brokit_test`) and per-API JavaScript test files |
 | `third_party/` | Vendored SQLite, miniz, and llhttp (libcurl, broimage, bromath, bronze resolved via CMake) |

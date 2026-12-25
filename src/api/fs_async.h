@@ -7,10 +7,22 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <system_error>
 
 namespace brokit::api {
+
+/// Settles a promise of runOnPool's, on the JS thread and in the realm that
+/// asked. It is destroyed on the pool or on the JS thread, so it holds plain
+/// data, never a JS value.
+using PoolSettle = std::function<void(ev::Persistent& promise)>;
+
+/// A promise of `work`, which runs on fs's pool and answers how to settle it at
+/// the calling thread's next __brokit_fs_async_tick: for what takes too long to
+/// hold a JS thread up and is no file operation (an RSA key, a slow
+/// derivation). `work` touches no JS value.
+bronze::Value runOnPool(std::function<PoolSettle()> work);
 
 /// A file time as Unix-epoch milliseconds, truncated to the millisecond. A
 /// pure conversion: the same file time always gives the same number, from

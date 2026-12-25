@@ -165,7 +165,7 @@ assertEqual(re.status, 0, 'Response.error() status');
 // --- Response.redirect() ---
 var rr = Response.redirect('https://example.com', 301);
 assertEqual(rr.status, 301, 'Response.redirect() status');
-assertEqual(rr.headers.get('location'), 'https://example.com', 'Response.redirect() location');
+assertEqual(rr.headers.get('location'), 'https://example.com/', 'Response.redirect() location');
 
 // --- Response.json() static ---
 var rj = Response.json({ x: 42 }, { status: 201 });
@@ -198,7 +198,7 @@ assertEqual(req2.headers.get('content-type'), 'application/json', 'Request heade
 assertEqual(req2._body, '{"key":"val"}', 'Request body');
 
 // --- Constructor: from Request ---
-var req3 = new Request(req2);
+var req3 = new Request(req2.clone());
 assertEqual(req3.url, 'https://example.com/post', 'Request from Request url');
 assertEqual(req3.method, 'POST', 'Request from Request method');
 assertEqual(req3.headers.get('content-type'), 'application/json', 'Request from Request headers');
@@ -207,11 +207,17 @@ assertEqual(req3.headers.get('content-type'), 'application/json', 'Request from 
 var req4 = new Request(req2, { method: 'PUT' });
 assertEqual(req4.method, 'PUT', 'Request override method');
 
+// --- A Request made from another takes its body ---
+assert(req2.bodyUsed, 'the first request has used its body');
+var threwUsed = false;
+try { new Request(req2); } catch (e) { threwUsed = e instanceof TypeError; }
+assert(threwUsed, 'a request with a used body makes no other');
+
 // --- clone() ---
 var req5 = new Request('https://example.com', { method: 'DELETE' });
 var req5c = req5.clone();
 assertEqual(req5c.method, 'DELETE', 'clone method');
-assertEqual(req5c.url, 'https://example.com', 'clone url');
+assertEqual(req5c.url, 'https://example.com/', 'clone url');
 
 // ===== fetch wraps response headers =====
 // (We can't test real HTTP here, but we can test the wrapper logic)

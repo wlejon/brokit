@@ -56,7 +56,7 @@ try {
     threw = true;
 }
 assertEqual(threw, false, 'parse() does not throw on relative/invalid input');
-assertEqual(parsedBad.pathname, 'not a url /really', 'parse() best-effort pathname fallback');
+assertEqual(parsedBad.pathname, 'not%20a%20url%20/really', 'parse() of a relative path escapes it, as Node does');
 
 // --- legacy format ---
 assertEqual(urlMod.format(u), u.href, 'format(URL instance) === .href');
@@ -70,6 +70,8 @@ var formatted = urlMod.format({
 });
 assertEqual(formatted, 'https://a.com:8080/p?q=1#h', 'format(plain object) reconstructs href');
 
-// --- domainToASCII / domainToUnicode (identity stubs) ---
-assertEqual(urlMod.domainToASCII('example.com'), 'example.com', 'domainToASCII identity stub');
-assertEqual(urlMod.domainToUnicode('example.com'), 'example.com', 'domainToUnicode identity stub');
+// --- domainToASCII / domainToUnicode ---
+assertEqual(urlMod.domainToASCII('example.com'), 'example.com', 'domainToASCII of an ASCII domain');
+assertEqual(urlMod.domainToUnicode('example.com'), 'example.com', 'domainToUnicode of an ASCII domain');
+assertEqual(urlMod.domainToASCII('espa\u00f1ol.com'), 'xn--espaol-zwa.com', 'domainToASCII');
+assertEqual(urlMod.domainToUnicode('xn--espaol-zwa.com'), 'espa\u00f1ol.com', 'domainToUnicode');

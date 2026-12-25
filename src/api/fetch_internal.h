@@ -1,24 +1,25 @@
 #pragma once
 
 // Shared between fetch.cpp (the driver: request state, curl, streams, abort,
-// tick, fetch()) and fetch_response.cpp (Response construction: the bridge to
-// the fetch_helpers.js factories, header objects, and the responses for the
-// local schemes — file paths, data: and blob: URLs).
+// tick, fetch()) and fetch_response.cpp (Response construction, and the
+// responses for the local schemes — file paths, data: and blob: URLs).
 
 #include "embed/embed.h"
 
+#include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
 
 namespace brokit::api {
 
-// Call the fetch_helpers.js factory `fnName`. `args` must be current at the
-// call; they are rooted before the lookups allocate.
-bronze::Value callInternal(const char* fnName, std::span<const bronze::Value> args);
-
-// Build a Headers-like JS object from a flat header list ("name: value" lines).
-bronze::Value buildHeaders(const std::vector<std::string>& headers);
+// A Response (fetch_helpers.js makes it): `headers` are "name: value" lines,
+// and the body is `bytes`, or what the stream `streamId` still receives, or
+// none.
+bronze::Value buildResponse(int status, const std::string& statusText, const std::string& url,
+                            const std::vector<std::string>& headers,
+                            std::optional<std::span<const uint8_t>> bytes, int streamId = -1);
 
 bool isHttpUrl(const std::string& url);
 bool isDataUrl(const std::string& url);

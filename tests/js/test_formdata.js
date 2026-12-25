@@ -183,3 +183,45 @@ assertEqual(order.length, 3, 'set preserves order count');
 assertEqual(order[0], 'a=5', 'set replaces first occurrence');
 assertEqual(order[1], 'b=2', 'set keeps other entries');
 assertEqual(order[2], 'c=4', 'set removes later duplicates');
+
+// --- Of a form: a stand-in for one, with what FormData asks of it ---
+var form = {
+    tagName: 'FORM', listeners: [],
+    dispatchEvent: function(e) { this.listeners.forEach(function(fn) { fn(e); }); return true; }
+};
+function control(tagName, fields) { return Object.assign({ tagName: tagName, form: form }, fields); }
+var group = { tagName: 'OPTGROUP', disabled: true };
+var go = control('BUTTON', { type: 'submit', name: 'go', value: 'one' });
+var picture = control('INPUT', { type: 'image', name: 'at', compareDocumentPosition: function(c) { return c === go ? 4 : 2; } });
+form.elements = [
+    control('INPUT', { type: 'text', name: 'text', value: 't' }),
+    control('INPUT', { type: 'text', name: 'off', value: 'x', matches: function(s) { return s === ':disabled'; } }),
+    control('SELECT', { name: 'pick', options: [
+        { tagName: 'OPTION', selected: true, value: 'no', parentNode: group },
+        { tagName: 'OPTION', selected: true, value: 'yes' }
+    ] }),
+    go
+];
+function listed(data) { return Array.from(data).map(function(e) { return e.join('='); }).join('&'); }
+assertEqual(listed(new FormData(form)), 'text=t&pick=yes', 'the entries of a form');
+assertEqual(listed(new FormData(form, go)), 'text=t&pick=yes&go=one', 'with the button that submits it');
+assertEqual(listed(new FormData(form, picture)), 'text=t&pick=yes&at.x=0&at.y=0', 'or an image button, in its place');
+
+var HostEvent = globalThis.FormDataEvent;
+globalThis.FormDataEvent = function(type, init) { this.type = type; this.formData = init.formData; this.bubbles = init.bubbles; };
+var heardEvent = null, again = null;
+form.listeners.push(function(e) {
+    heardEvent = e;
+    e.formData.append('more', '1');
+    try { new FormData(form); } catch (err) { again = err; }
+});
+var changed = new FormData(form);
+assertEqual(heardEvent && [heardEvent.type, heardEvent.bubbles], ['formdata', true], 'the form hears formdata');
+assertEqual(changed.get('more'), '1', 'whose listeners may change the entries');
+assert(heardEvent.formData !== changed, 'in a FormData of their own');
+heardEvent.formData.append('late', '1');
+assert(!changed.has('late'), 'and not later on');
+assertEqual(again && again.name, 'InvalidStateError', 'nor ask for them again meanwhile');
+form.listeners.length = 0;
+assertEqual(listed(new FormData(form)), 'text=t&pick=yes', 'and it can be asked again afterwards');
+globalThis.FormDataEvent = HostEvent;

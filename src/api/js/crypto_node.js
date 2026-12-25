@@ -10,6 +10,9 @@
 //   getHashes(), randomBytes(n[, cb]), randomUUID(), getRandomValues(a),
 //   timingSafeEqual(a, b), webcrypto, subtle
 //
+// Keys, signatures, ciphers, derived keys and certificates are in files of
+// their own, run when one of their names is first read (node_modules.js).
+//
 // update(data[, inputEncoding]) takes a string (utf8 unless named: hex,
 // base64, base64url, latin1/binary, ascii, utf16le), a Buffer, a TypedArray,
 // a DataView or an ArrayBuffer; digest([encoding]) answers a Buffer, or a
@@ -102,7 +105,9 @@
     }
 
     function createHmac(algorithm, key) {
-        var k = toBytes(key, 'utf8', 'key');
+        // (A secret KeyObject, or its bytes.)
+        var secret = key !== null && typeof key === 'object' && key.type === 'secret' && typeof key.export === 'function';
+        var k = toBytes(secret ? key.export() : key, 'utf8', 'key');
         var h = native.create(String(algorithm), true, k);
         if (!h) throw new Error('Invalid digest: ' + algorithm);
         return new Hmac(h, String(algorithm));
@@ -153,6 +158,13 @@
         Hmac: Hmac,
     };
 
-    globalThis.__brokit_modules = globalThis.__brokit_modules || {};
-    globalThis.__brokit_modules['crypto'] = mod;
+    // For node_crypto_keys.js, node_crypto_cipher.js and node_x509.js.
+    Object.defineProperty(mod, '__bytes', { value: { toBytes: toBytes, encodeOut: encodeOut } });
+
+    var modules = globalThis.__brokit_modules || (globalThis.__brokit_modules = {});
+    modules['crypto'] = mod;
+    // Their names, where node_modules.js has run; it looks for this module
+    // itself when it runs later.
+    var nodeModules = Object.getOwnPropertyDescriptor(modules, '__node');
+    if (nodeModules && nodeModules.value.crypto) nodeModules.value.crypto(mod);
 })();

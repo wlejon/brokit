@@ -40,18 +40,18 @@ ctest --test-dir build -C Release --output-on-failure -LE gcstress
 | `BROKIT_USE_MBEDTLS` | `OFF` | Uses `third_party/mbedtls/` instead of platform TLS for `libcurl` |
 | `brokit` | `INTERFACE` | Aggregates `brokit_runtime` + `brokit_api` |
 | `brokit_runtime` | Static lib | `Runtime`: Bronze AOT compiler wrapper, module loader, microtask pump |
-| `brokit_api` | Static lib | C++ native bindings + 37 AOT JS polyfills compiled via `bronze_compile_js` |
-| `brokit_test` | Executable | Runs `tests/js/test_*.js` (75 offline suites × 2 registered in CTest) |
+| `brokit_api` | Static lib | C++ native bindings + AOT JS polyfills compiled via `bronze_compile_js` |
+| `brokit_test` | Executable | Runs the `test_*.js` of `tests/js/`, `tests/js/pim/` and `tests/node/` (each offline one registered twice in CTest) |
 
 ## Repository Layout
 
 ```
 src/runtime/       Runtime class (Bronze AOT compilation, module loading, job pump)
 src/api/           C++ API implementations, host binding helpers, access_policy.{h,cpp}, brokit.globals
-src/api/js/        37 JS polyfills compiled AOT into object files via bronze_compile_js
-tests/             C++ harness (main.cpp) and tests/js/ (77 JS test suites)
+src/api/js/        JS polyfills compiled AOT into object files via bronze_compile_js
+tests/             C++ harness (main.cpp) and the JS test suites: tests/js/, tests/node/ (Node's modules)
 third_party/       Vendored sqlite, miniz, llhttp; libcurl fetched via bro_dependency() (pinned commit)
-docs/              apis.md (complete Web, bro.image, and Node.js API catalog)
+docs/              apis.md (complete Web, bro.image, and Node.js API catalog); node.md (where Node's modules differ from Node)
 ```
 
 ## Load-Bearing Invariants

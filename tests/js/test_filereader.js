@@ -75,5 +75,31 @@ r5.abort();
 assertEqual(r5.readyState, 2, 'readyState is DONE after abort');
 assertEqual(r5.result, null, 'result is null after abort');
 
+// The events, in order, each with what has been read; and one read at a time
+var r6 = new FileReader();
+var r6Events = [];
+['loadstart', 'progress', 'load', 'loadend'].forEach(function (type) {
+    r6.addEventListener(type, function (e) {
+        r6Events.push(type + ' ' + e.loaded + '/' + e.total + ' ' + r6.readyState);
+        if (type !== 'loadend') return;
+        assertEqual(r6Events.join(', '), 'loadstart 0/5 1, progress 5/5 1, load 5/5 2, loadend 5/5 2', 'the events of a read');
+    });
+});
+r6.readAsText(new Blob(['h\u00e9llo'.slice(0, 3), 'x']));
+var r6Refused = null;
+try { r6.readAsText(b1); } catch (e) { r6Refused = e; }
+assert(r6Refused && r6Refused.name === 'InvalidStateError', 'a second read is refused while one goes on');
+
+// readAsText: the label, the type's charset, a byte order mark before both
+function readsAs(blob, label, expected, what) {
+    var r = new FileReader();
+    r.onload = function () { assertEqual(r.result, expected, what); };
+    if (label === undefined) r.readAsText(blob); else r.readAsText(blob, label);
+}
+var euro = new Uint8Array([0x80]);
+readsAs(new Blob([euro]), 'windows-1252', '\u20ac', 'readAsText with a label');
+readsAs(new Blob([euro], { type: 'text/plain;charset=windows-1252' }), undefined, '\u20ac', "readAsText by the type's charset");
+readsAs(new Blob([new Uint8Array([0xFF, 0xFE, 0x68, 0x00])]), 'utf-8', 'h', 'readAsText by a byte order mark');
+
 var syncCheckpoint = true;
 assert(!r1SyncDelivered, 'read was not delivered synchronously');

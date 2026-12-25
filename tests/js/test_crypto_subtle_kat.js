@@ -70,8 +70,10 @@ async function testHmacVector() {
     assertEqual(hex(mac), '5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843', 'RFC 4231 #2');
     assertEqual(await crypto.subtle.verify('HMAC', key, mac, enc.encode('what do ya want for nothing?')), true,
         'verify RFC 4231 #2');
-    await rejectsWith(crypto.subtle.sign('AES-GCM', key, enc.encode('x')), 'InvalidAccessError',
+    await rejectsWith(crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, enc.encode('x')), 'InvalidAccessError',
         'sign with mismatched algorithm');
+    await rejectsWith(crypto.subtle.sign('AES-GCM', key, enc.encode('x')), 'NotSupportedError',
+        'an algorithm that does not sign');
 }
 
 async function testJwk() {

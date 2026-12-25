@@ -53,7 +53,9 @@ struct ParserHandle {
     llhttp_t parser{};
     llhttp_settings_t settings{};
     bool isResponse = false;
-    bool skipBody = false;
+    // What on_headers_complete answers: 0, 1 for no body (the answer to HEAD),
+    // 2 for no body and no more HTTP (the answer to CONNECT).
+    int skipBody = 0;
 
     std::string urlBuf;
     std::string statusBuf;
@@ -137,7 +139,7 @@ int onHeadersComplete(llhttp_t* p) {
     ev.shouldKeepAlive = llhttp_should_keep_alive(p) != 0;
     ev.rawHeaders = std::move(h->rawHeaders);
     h->events.push_back(std::move(ev));
-    return h->skipBody ? 1 : HPE_OK;
+    return h->skipBody;
 }
 
 int onBody(llhttp_t* p, const char* at, size_t len) {
@@ -161,6 +163,10 @@ int onMessageComplete(llhttp_t* p) {
     auto* h = static_cast<ParserHandle*>(p->data);
     HttpEvent ev;
     ev.type = HttpEvent::Type::Complete;
+    // (Header lines since the headers are the trailers.)
+    flushHeaderPair(h);
+    ev.rawHeaders = std::move(h->rawHeaders);
+    h->rawHeaders.clear();
     ev.upgrade = llhttp_get_upgrade(p) != 0;
     ev.shouldKeepAlive = llhttp_should_keep_alive(p) != 0;
     h->events.push_back(std::move(ev));
@@ -216,6 +222,11 @@ bronze::Value serializeEvents(std::vector<HttpEvent>& events) {
         }
         case HttpEvent::Type::Complete:
             obj.set("type", "complete");
+            if (!e.rawHeaders.empty()) {
+                ArrayBuilder trailers;
+                for (const auto& s : e.rawHeaders) trailers.push(ev::fromUtf8(s));
+                obj.set("rawTrailers", trailers.get());
+            }
             obj.set("upgrade", e.upgrade);
             obj.set("shouldKeepAlive", e.shouldKeepAlive);
             break;
@@ -242,7 +253,7 @@ bronze::Value serializeEvents(std::vector<HttpEvent>& events) {
 
 static bronze::Value js_http_parser_create(bronze::Value, std::span<const bronze::Value> args) {
     bool isResponse = boolAt(args, 0);
-    bool skipBody = boolAt(args, 1);
+    int skipBody = i32At(args, 1);
     auto h = std::make_unique<ParserHandle>();
     initParserHandle(h.get(), isResponse);
     h->skipBody = skipBody;

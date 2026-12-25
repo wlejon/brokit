@@ -1,5 +1,6 @@
 // Test: CompressionStream / DecompressionStream (Compression Streams spec)
-// Formats: gzip (RFC 1952), deflate (zlib, RFC 1950), deflate-raw (RFC 1951)
+// Formats: gzip (RFC 1952), deflate (zlib, RFC 1950), deflate-raw (RFC 1951),
+// brotli (RFC 7932), zstd (RFC 8878)
 
 // ── API existence ────────────────────────────────────────────────────────
 assert(typeof CompressionStream === 'function', 'CompressionStream exists');
@@ -80,9 +81,8 @@ var done = {};
     var dec = new TextDecoder();
     var fixtureBytes = enc.encode(FIXTURE_TEXT);
 
-    // ── Round-trip, all three formats ────────────────────────────────────
-    for (var fi = 0; fi < 3; fi++) {
-        var format = ['gzip', 'deflate', 'deflate-raw'][fi];
+    // ── Round-trip, every format ─────────────────────────────────────────
+    for (var format of ['gzip', 'deflate', 'deflate-raw', 'brotli', 'zstd']) {
         var compressed = await runThrough(new CompressionStream(format), [fixtureBytes]);
         assert(compressed.bytes.length > 0, format + ': produced output');
         var decompressed = await runThrough(new DecompressionStream(format), [compressed.bytes]);
@@ -145,10 +145,11 @@ var done = {};
     // dropped) ──
     var text = new Uint8Array(1 << 20);
     for (var ti = 0; ti < text.length; ti++) text[ti] = 97 + ((ti * 7 + (ti >> 9)) % 13);
-    for (var fmt of ['deflate-raw', 'deflate', 'gzip']) {
+    for (var fmt of ['deflate-raw', 'deflate', 'gzip', 'brotli', 'zstd']) {
         var packed = (await runThrough(new CompressionStream(fmt), [text])).bytes;
         var pieces = [];
-        for (var po = 0; po < packed.length; po += 1024) pieces.push(packed.subarray(po, po + 1024));
+        var step = Math.min(1024, Math.ceil(packed.length / 4));   // (Brotli makes very little of it)
+        for (var po = 0; po < packed.length; po += step) pieces.push(packed.subarray(po, po + step));
         assert(pieces.length > 2, fmt + ': compressible input spans several writes (' + pieces.length + ')');
         var unpacked = await runThrough(new DecompressionStream(fmt), pieces);
         assert(bytesEqual(unpacked.bytes, text), fmt + ': compressible 1M inflated from 1K writes byte-equal');

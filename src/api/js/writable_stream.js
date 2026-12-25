@@ -1,437 +1,542 @@
+// The Streams Standard: what its classes share, the queuing strategies and
+// WritableStream. The functions keep the standard's names, and its order of
+// steps; each class is a brand around a plain record, which they work on.
+// __brokit_web.streams holds what the other stream files use.
 (function() {
     'use strict';
 
-    // ── WritableStreamDefaultController ──────────────────────────────────────
+    const web = globalThis.__brokit_web;
+    const { expose, needArgs, dictionary } = web.idl;
 
-    function WritableStreamDefaultController(stream) {
-        this._stream = stream;
-        this._abortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    // ---- promises ------------------------------------------------------------
+
+    // (Taken now: a page that patches Promise does not see the streams' own.)
+    const P = Promise, then = Promise.prototype.then, apply = Reflect.apply;
+    const noop = () => {};
+    const resolved = (value) => new P((resolve) => resolve(value));
+    const rejected = (reason) => P.reject.call(P, reason);
+    const upon = (promise, fulfilled, failed) => { apply(then, promise, [fulfilled, failed]); };
+    const transformed = (promise, fulfilled, failed) => apply(then, promise, [fulfilled, failed]);
+    const handled = (promise) => { apply(then, promise, [undefined, noop]); return promise; };
+
+    function deferred() {
+        const d = { pending: true };
+        d.promise = new P((resolve, reject) => {
+            d.resolve = (value) => { d.pending = false; resolve(value); };
+            d.reject = (reason) => { d.pending = false; reject(reason); };
+        });
+        return d;
+    }
+    function settled(reason, failed) {
+        const d = deferred();
+        if (failed) { d.reject(reason); handled(d.promise); } else d.resolve(undefined);
+        return d;
     }
 
-    WritableStreamDefaultController.prototype.error = function(e) {
-        var stream = this._stream;
-        if (stream._state !== 'writable') return;
-        stream._state = 'errored';
-        stream._storedError = e;
-        _rejectPending(stream, e);
-    };
+    // ---- queues --------------------------------------------------------------
 
-    Object.defineProperty(WritableStreamDefaultController.prototype, 'signal', {
-        get: function() {
-            return this._abortController ? this._abortController.signal : undefined;
+    class Queue {
+        #items = [];
+        #head = 0;
+        get length() { return this.#items.length - this.#head; }
+        push(item) { this.#items.push(item); }
+        peek() { return this.#items[this.#head]; }
+        shift() {
+            const item = this.#items[this.#head];
+            this.#items[this.#head++] = undefined;
+            if (this.#head > 64 && this.#head * 2 > this.#items.length) {
+                this.#items = this.#items.slice(this.#head);
+                this.#head = 0;
+            }
+            return item;
         }
-    });
-
-    // ── WritableStreamDefaultWriter ──────────────────────────────────────────
-
-    function WritableStreamDefaultWriter(stream) {
-        if (stream._locked) throw new TypeError('Stream is already locked');
-        this._stream = stream;
-        stream._writer = this;
-        stream._locked = true;
-
-        var self = this;
-        this._readyResolve = null;
-        this._readyReject = null;
-        this._readyPromise = new Promise(function(resolve, reject) {
-            if (stream._state === 'writable') { resolve(); return; }
-            if (stream._state === 'errored') { reject(stream._storedError); return; }
-            self._readyResolve = resolve;
-            self._readyReject = reject;
-        });
-
-        this._closedResolve = null;
-        this._closedReject = null;
-        this._closedPromise = new Promise(function(resolve, reject) {
-            if (stream._state === 'closed') { resolve(); return; }
-            if (stream._state === 'errored') { reject(stream._storedError); return; }
-            self._closedResolve = resolve;
-            self._closedReject = reject;
-        });
-
-        // The spec stores ready/closed with [[PromiseIsHandled]] = true: a
-        // stream erroring must not fire an unhandled rejection just because
-        // nobody awaited writer.closed. Callers who do await still see it.
-        this._readyPromise.then(null, function() {});
-        this._closedPromise.then(null, function() {});
+        takeAll() {
+            const all = this.#items.slice(this.#head);
+            this.#items = [];
+            this.#head = 0;
+            return all;
+        }
+        *[Symbol.iterator]() { for (let i = this.#head; i < this.#items.length; ++i) yield this.#items[i]; }
     }
 
-    Object.defineProperties(WritableStreamDefaultWriter.prototype, {
-        closed: {
-            get: function() { return this._closedPromise; }
-        },
-        ready: {
-            get: function() { return this._readyPromise; }
-        },
-        desiredSize: {
-            get: function() {
-                if (!this._stream) return null;
-                if (this._stream._state === 'errored') return null;
-                if (this._stream._state === 'closed') return 0;
-                return 1 - this._stream._queue.length;
-            }
+    // Queues with sizes: `c` has { queue, total }.
+    function enqueueValueWithSize(c, value, size) {
+        size = Number(size);
+        if (!(size >= 0) || size === Infinity) throw new RangeError(`a chunk's size is ${size}, not a finite number from 0 on`);
+        c.queue.push({ value, size });
+        c.total += size;
+    }
+    function dequeueValue(c) {
+        const { value, size } = c.queue.shift();
+        c.total = Math.max(0, c.total - size);
+        return value;
+    }
+    function resetQueue(c) { c.queue = new Queue(); c.total = 0; }
+
+    // ---- arguments -----------------------------------------------------------
+
+    function readStrategy(strategy, what) {
+        strategy = dictionary(strategy, what);
+        const { highWaterMark, size } = strategy;
+        const out = { hwm: highWaterMark === undefined ? undefined : Number(highWaterMark), size: undefined };
+        if (size !== undefined) {
+            if (typeof size !== 'function') throw new TypeError(`${what}: size is not a function`);
+            out.size = size;
         }
-    });
-
-    WritableStreamDefaultWriter.prototype.write = function(chunk) {
-        var stream = this._stream;
-        if (!stream) return Promise.reject(new TypeError('Writer has been released'));
-        if (stream._state === 'closed')
-            return Promise.reject(new TypeError('Stream is closed'));
-        if (stream._state === 'errored')
-            return Promise.reject(stream._storedError);
-
-        return new Promise(function(resolve, reject) {
-            stream._queue.push({ chunk: chunk, resolve: resolve, reject: reject });
-            _processQueue(stream);
-        });
+        return out;
+    }
+    function hwmOf(strategy, fallback) {
+        if (strategy.hwm === undefined) return fallback;
+        if (!(strategy.hwm >= 0)) throw new RangeError(`highWaterMark is ${strategy.hwm}, not a number from 0 on`);
+        return strategy.hwm;
+    }
+    const sizeOf = (strategy) => {
+        const size = strategy.size;
+        return size === undefined ? () => 1 : (chunk) => Number(apply(size, undefined, [chunk]));
     };
 
-    WritableStreamDefaultWriter.prototype.close = function() {
-        var stream = this._stream;
-        if (!stream) return Promise.reject(new TypeError('Writer has been released'));
-        if (stream._state === 'closed' || stream._closeRequested)
-            return Promise.reject(new TypeError('Stream is already closing/closed'));
-
-        stream._closeRequested = true;
-
-        // If queue is empty, close now
-        if (stream._queue.length === 0 && !stream._writing) {
-            return _closeStream(stream);
+    // The methods of an underlying source, sink or transformer, read once.
+    function readMethods(object, names, what) {
+        const out = {};
+        for (const name of names) {
+            const method = object[name];
+            if (method === undefined) continue;
+            if (typeof method !== 'function') throw new TypeError(`${what}: ${name} is not a function`);
+            out[name] = method;
         }
+        return out;
+    }
+    // One of them, called for a promise.
+    function promiseCall(method, object, args) {
+        try {
+            return resolved(apply(method, object, args));
+        } catch (e) {
+            return rejected(e);
+        }
+    }
 
-        // Otherwise it will close after queue drains
-        return new Promise(function(resolve, reject) {
-            stream._closePending = { resolve: resolve, reject: reject };
-        });
-    };
+    const SECRET = Symbol('streams');   // what the classes' constructors take a record with
+    const illegal = () => new TypeError('Illegal constructor');
 
-    WritableStreamDefaultWriter.prototype.abort = function(reason) {
-        var stream = this._stream;
-        if (!stream) return Promise.reject(new TypeError('Writer has been released'));
-        return _abortStream(stream, reason);
-    };
+    // ---- WritableStream's records ----------------------------------------------
 
-    WritableStreamDefaultWriter.prototype.releaseLock = function() {
-        if (!this._stream) return;
-        this._stream._writer = null;
-        this._stream._locked = false;
-        this._stream = null;
-    };
+    function createWritableStream(startAlgorithm, writeAlgorithm, closeAlgorithm, abortAlgorithm, hwm = 1, size = () => 1) {
+        const stream = initializeWritable();
+        const controller = newWritableController();
+        setUpWritableController(stream, controller, startAlgorithm, writeAlgorithm, closeAlgorithm, abortAlgorithm, hwm, size);
+        return new WritableStream(SECRET, stream);
+    }
+    function initializeWritable() {
+        return {
+            state: 'writable', storedError: undefined, writer: null, controller: null, writeRequests: new Queue(),
+            inFlightWrite: null, closeRequest: null, inFlightClose: null, pendingAbort: null, backpressure: false,
+        };
+    }
+    function newWritableController() {
+        const controller = {};
+        controller.wrapper = new WritableStreamDefaultController(SECRET, controller);
+        return controller;
+    }
 
-    // ── WritableStream ───────────────────────────────────────────────────────
-
-    function WritableStream(underlyingSink, strategy) {
-        this._state = 'writable'; // 'writable' | 'closed' | 'errored'
-        this._storedError = undefined;
-        this._writer = null;
-        this._locked = false;
-        this._queue = [];
-        this._writing = false;
-        this._closeRequested = false;
-        this._closePending = null;
-        this._sink = underlyingSink || {};
-        this._controller = new WritableStreamDefaultController(this);
-        this._started = false;
-
-        var self = this;
-        if (this._sink.start) {
-            try {
-                var startResult = this._sink.start(this._controller);
-                Promise.resolve(startResult).then(function() {
-                    self._started = true;
-                    _processQueue(self);
-                }, function(e) {
-                    self._controller.error(e);
-                });
-            } catch (e) {
-                this._controller.error(e);
-            }
+    function acquireWriter(stream) {
+        const writer = { stream: null, ready: null, closed: null };
+        setUpWriter(writer, stream);
+        return writer;
+    }
+    function setUpWriter(writer, stream) {
+        if (stream.writer) throw new TypeError('the WritableStream is locked');
+        writer.stream = stream;
+        stream.writer = writer;
+        if (stream.state === 'writable') {
+            writer.ready = !closeQueuedOrInFlight(stream) && stream.backpressure ? deferred() : settled();
+            writer.closed = deferred();
+        } else if (stream.state === 'erroring') {
+            writer.ready = settled(stream.storedError, true);
+            writer.closed = deferred();
+        } else if (stream.state === 'closed') {
+            writer.ready = settled();
+            writer.closed = settled();
         } else {
-            this._started = true;
+            writer.ready = settled(stream.storedError, true);
+            writer.closed = settled(stream.storedError, true);
         }
     }
 
-    Object.defineProperty(WritableStream.prototype, 'locked', {
-        get: function() { return this._locked; }
-    });
-
-    WritableStream.prototype.getWriter = function() {
-        return new WritableStreamDefaultWriter(this);
-    };
-
-    WritableStream.prototype.abort = function(reason) {
-        if (this._locked) return Promise.reject(new TypeError('Stream is locked'));
-        return _abortStream(this, reason);
-    };
-
-    WritableStream.prototype.close = function() {
-        if (this._locked) return Promise.reject(new TypeError('Stream is locked'));
-        if (this._state === 'closed' || this._closeRequested)
-            return Promise.reject(new TypeError('Stream is already closing/closed'));
-        this._closeRequested = true;
-        if (this._queue.length === 0 && !this._writing) {
-            return _closeStream(this);
+    function writableStreamAbort(stream, reason) {
+        if (stream.state === 'closed' || stream.state === 'errored') return resolved(undefined);
+        stream.controller.abortController.abort(reason);
+        const state = stream.state;
+        if (state === 'closed' || state === 'errored') return resolved(undefined);
+        if (stream.pendingAbort) return stream.pendingAbort.promise;
+        const wasErroring = state === 'erroring';
+        if (wasErroring) reason = undefined;
+        const abort = deferred();
+        abort.reason = reason;
+        abort.wasErroring = wasErroring;
+        stream.pendingAbort = abort;
+        if (!wasErroring) startErroring(stream, reason);
+        return abort.promise;
+    }
+    function writableStreamClose(stream) {
+        if (stream.state === 'closed' || stream.state === 'errored') {
+            return rejected(new TypeError(`the WritableStream is ${stream.state}, and cannot be closed`));
         }
-        return new Promise(function(resolve, reject) {
-            this._closePending = { resolve: resolve, reject: reject };
-        }.bind(this));
-    };
+        // (The queue may take it before this returns.)
+        const request = stream.closeRequest = deferred();
+        const { writer, controller } = stream;
+        if (writer && stream.backpressure && stream.state === 'writable') writer.ready.resolve(undefined);
+        enqueueValueWithSize(controller, CLOSE, 0);
+        advanceQueue(controller);
+        return request.promise;
+    }
+    const CLOSE = Symbol('close');
 
-    // ── Internal helpers ─────────────────────────────────────────────────────
-
-    function _processQueue(stream) {
-        if (!stream._started) return;
-        if (stream._writing) return;
-        if (stream._state !== 'writable') return;
-        if (stream._queue.length === 0) {
-            if (stream._closeRequested) {
-                _closeStream(stream).then(function() {
-                    if (stream._closePending) stream._closePending.resolve();
-                }, function(e) {
-                    if (stream._closePending) stream._closePending.reject(e);
-                });
+    function closeQueuedOrInFlight(stream) { return stream.closeRequest !== null || stream.inFlightClose !== null; }
+    function dealWithRejection(stream, error) {
+        if (stream.state === 'writable') startErroring(stream, error);
+        else finishErroring(stream);
+    }
+    function startErroring(stream, reason) {
+        const { controller, writer } = stream;
+        stream.state = 'erroring';
+        stream.storedError = reason;
+        if (writer) ensureReadyRejected(writer, reason);
+        if (!stream.inFlightWrite && !stream.inFlightClose && controller.started) finishErroring(stream);
+    }
+    function finishErroring(stream) {
+        stream.state = 'errored';
+        resetQueue(stream.controller);
+        const error = stream.storedError;
+        for (const request of stream.writeRequests.takeAll()) request.reject(error);
+        const abort = stream.pendingAbort;
+        if (!abort) return rejectCloseAndClosed(stream);
+        stream.pendingAbort = null;
+        if (abort.wasErroring) {
+            abort.reject(error);
+            return rejectCloseAndClosed(stream);
+        }
+        const { controller } = stream, promise = controller.abortAlgorithm(abort.reason);
+        clearWritableAlgorithms(controller);
+        upon(promise, () => {
+            abort.resolve(undefined);
+            rejectCloseAndClosed(stream);
+        }, (reason) => {
+            abort.reject(reason);
+            rejectCloseAndClosed(stream);
+        });
+    }
+    function rejectCloseAndClosed(stream) {
+        if (stream.closeRequest) {
+            stream.closeRequest.reject(stream.storedError);
+            stream.closeRequest = null;
+        }
+        if (stream.writer) {
+            stream.writer.closed.reject(stream.storedError);
+            handled(stream.writer.closed.promise);
+        }
+    }
+    function finishInFlightWrite(stream) {
+        stream.inFlightWrite.resolve(undefined);
+        stream.inFlightWrite = null;
+    }
+    function finishInFlightWriteWithError(stream, error) {
+        stream.inFlightWrite.reject(error);
+        stream.inFlightWrite = null;
+        dealWithRejection(stream, error);
+    }
+    function finishInFlightClose(stream) {
+        stream.inFlightClose.resolve(undefined);
+        stream.inFlightClose = null;
+        if (stream.state === 'erroring') {
+            stream.storedError = undefined;
+            if (stream.pendingAbort) {
+                stream.pendingAbort.resolve(undefined);
+                stream.pendingAbort = null;
             }
+        }
+        stream.state = 'closed';
+        if (stream.writer) stream.writer.closed.resolve(undefined);
+    }
+    function finishInFlightCloseWithError(stream, error) {
+        stream.inFlightClose.reject(error);
+        stream.inFlightClose = null;
+        if (stream.pendingAbort) {
+            stream.pendingAbort.reject(error);
+            stream.pendingAbort = null;
+        }
+        dealWithRejection(stream, error);
+    }
+    function updateBackpressure(stream, backpressure) {
+        const { writer } = stream;
+        if (writer && backpressure !== stream.backpressure) {
+            if (backpressure) writer.ready = deferred();
+            else writer.ready.resolve(undefined);
+        }
+        stream.backpressure = backpressure;
+    }
+
+    // ---- writers -----------------------------------------------------------------
+
+    function writerCloseWithErrorPropagation(writer) {
+        const { stream } = writer;
+        if (closeQueuedOrInFlight(stream) || stream.state === 'closed') return resolved(undefined);
+        if (stream.state === 'errored') return rejected(stream.storedError);
+        return writableStreamClose(stream);
+    }
+    function ensureReadyRejected(writer, error) {
+        if (writer.ready.pending) {
+            writer.ready.reject(error);
+            handled(writer.ready.promise);
+        } else {
+            writer.ready = settled(error, true);
+        }
+    }
+    function writerDesiredSize(writer) {
+        const { state, controller } = writer.stream;
+        if (state === 'errored' || state === 'erroring') return null;
+        return state === 'closed' ? 0 : controller.hwm - controller.total;
+    }
+    function writerRelease(writer) {
+        const { stream } = writer, error = new TypeError('the writer has released its lock');
+        ensureReadyRejected(writer, error);
+        if (writer.closed.pending) {
+            writer.closed.reject(error);
+            handled(writer.closed.promise);
+        } else {
+            writer.closed = settled(error, true);
+        }
+        stream.writer = null;
+        writer.stream = null;
+    }
+    function writerWrite(writer, chunk) {
+        const { stream } = writer, { controller } = stream;
+        const size = chunkSize(controller, chunk);
+        if (stream !== writer.stream) return rejected(new TypeError('the writer has released its lock'));
+        if (stream.state === 'errored') return rejected(stream.storedError);
+        if (closeQueuedOrInFlight(stream) || stream.state === 'closed') {
+            return rejected(new TypeError('the WritableStream is closing or closed, and cannot be written to'));
+        }
+        if (stream.state === 'erroring') return rejected(stream.storedError);
+        const request = deferred();
+        stream.writeRequests.push(request);
+        controllerWrite(controller, chunk, size);
+        return request.promise;
+    }
+
+    // ---- the controller ------------------------------------------------------------
+
+    function setUpWritableController(stream, controller, start, write, close, abort, hwm, size) {
+        Object.assign(controller, {
+            stream, started: false, hwm, size, writeAlgorithm: write, closeAlgorithm: close, abortAlgorithm: abort,
+            abortController: new globalThis.AbortController(),
+        });
+        stream.controller = controller;
+        resetQueue(controller);
+        updateBackpressure(stream, controller.hwm - controller.total <= 0);
+        upon(resolved(start()), () => {
+            controller.started = true;
+            advanceQueue(controller);
+        }, (reason) => {
+            controller.started = true;
+            dealWithRejection(stream, reason);
+        });
+    }
+    function clearWritableAlgorithms(controller) {
+        controller.writeAlgorithm = controller.closeAlgorithm = controller.abortAlgorithm = controller.size = undefined;
+    }
+    function chunkSize(controller, chunk) {
+        if (!controller.size) return 1;   // (erroring)
+        try {
+            return controller.size(chunk);
+        } catch (e) {
+            controllerErrorIfNeeded(controller, e);
+            return 1;
+        }
+    }
+    function controllerErrorIfNeeded(controller, error) {
+        if (controller.stream.state === 'writable') controllerError(controller, error);
+    }
+    function controllerError(controller, error) {
+        clearWritableAlgorithms(controller);
+        startErroring(controller.stream, error);
+    }
+    function controllerWrite(controller, chunk, size) {
+        try {
+            enqueueValueWithSize(controller, chunk, size);
+        } catch (e) {
+            controllerErrorIfNeeded(controller, e);
             return;
         }
-
-        var entry = stream._queue.shift();
-        stream._writing = true;
-
-        if (stream._sink.write) {
-            try {
-                var writeResult = stream._sink.write(entry.chunk, stream._controller);
-                Promise.resolve(writeResult).then(function() {
-                    stream._writing = false;
-                    entry.resolve();
-                    _processQueue(stream);
-                }, function(e) {
-                    stream._writing = false;
-                    entry.reject(e);
-                    stream._controller.error(e);
-                });
-            } catch (e) {
-                stream._writing = false;
-                entry.reject(e);
-                stream._controller.error(e);
-            }
-        } else {
-            // No write callback — just resolve
-            stream._writing = false;
-            entry.resolve();
-            _processQueue(stream);
+        const { stream } = controller;
+        if (!closeQueuedOrInFlight(stream) && stream.state === 'writable') {
+            updateBackpressure(stream, controller.hwm - controller.total <= 0);
         }
+        advanceQueue(controller);
     }
-
-    function _closeStream(stream) {
-        stream._state = 'closed';
-        var writer = stream._writer;
-
-        var closePromise;
-        if (stream._sink.close) {
-            try {
-                closePromise = Promise.resolve(stream._sink.close());
-            } catch (e) {
-                closePromise = Promise.reject(e);
+    function advanceQueue(controller) {
+        const { stream } = controller;
+        if (!controller.started || stream.inFlightWrite) return;
+        if (stream.state === 'erroring') { finishErroring(stream); return; }
+        if (controller.queue.length === 0) return;
+        const { value } = controller.queue.peek();
+        if (value === CLOSE) processClose(controller);
+        else processWrite(controller, value);
+    }
+    function processClose(controller) {
+        const { stream } = controller;
+        stream.inFlightClose = stream.closeRequest;
+        stream.closeRequest = null;
+        dequeueValue(controller);
+        const promise = controller.closeAlgorithm();
+        clearWritableAlgorithms(controller);
+        upon(promise, () => finishInFlightClose(stream), (reason) => finishInFlightCloseWithError(stream, reason));
+    }
+    function processWrite(controller, chunk) {
+        const { stream } = controller;
+        stream.inFlightWrite = stream.writeRequests.shift();
+        upon(controller.writeAlgorithm(chunk), () => {
+            finishInFlightWrite(stream);
+            const { state } = stream;
+            dequeueValue(controller);
+            if (!closeQueuedOrInFlight(stream) && state === 'writable') {
+                updateBackpressure(stream, controller.hwm - controller.total <= 0);
             }
-        } else {
-            closePromise = Promise.resolve();
-        }
-
-        return closePromise.then(function() {
-            if (writer && writer._closedResolve) {
-                writer._closedResolve();
-                writer._closedResolve = null;
-            }
+            advanceQueue(controller);
+        }, (reason) => {
+            if (stream.state === 'writable') clearWritableAlgorithms(controller);
+            finishInFlightWriteWithError(stream, reason);
         });
     }
 
-    function _abortStream(stream, reason) {
-        if (stream._state === 'closed') return Promise.resolve();
-        stream._state = 'errored';
-        stream._storedError = reason;
-        _rejectPending(stream, reason);
+    // ---- the classes -----------------------------------------------------------------
 
-        if (stream._controller && stream._controller._abortController) {
-            try {
-                stream._controller._abortController.abort(reason);
-            } catch (e) {}
-        }
+    let writableOf;     // a WritableStream's record; undefined for anything else
 
-        if (stream._sink.abort) {
-            try {
-                return Promise.resolve(stream._sink.abort(reason));
-            } catch (e) {
-                return Promise.reject(e);
+    class WritableStream {
+        #stream;
+        static { writableOf = (value) => (typeof value === 'object' && value !== null && #stream in value ? value.#stream : undefined); }
+
+        constructor(underlyingSink = undefined, strategy = undefined) {
+            if (underlyingSink === SECRET) { this.#stream = strategy; return; }
+            if (underlyingSink === undefined) underlyingSink = null;
+            else if (underlyingSink === null || (typeof underlyingSink !== 'object' && typeof underlyingSink !== 'function')) {
+                throw new TypeError('WritableStream: the underlying sink is not an object');
             }
+            const options = readStrategy(strategy, 'WritableStream');
+            const sink = underlyingSink || {};
+            const { abort, close, start } = readMethods(sink, ['abort', 'close', 'start'], 'WritableStream');
+            if (sink.type !== undefined) throw new RangeError('WritableStream: the underlying sink has a type');
+            const { write } = readMethods(sink, ['write'], 'WritableStream');
+            const size = sizeOf(options), hwm = hwmOf(options, 1);
+            const stream = this.#stream = initializeWritable(), controller = newWritableController();
+            setUpWritableController(stream, controller,
+                start ? () => apply(start, underlyingSink, [controller.wrapper]) : noop,
+                write ? (chunk) => promiseCall(write, underlyingSink, [chunk, controller.wrapper]) : () => resolved(undefined),
+                close ? () => promiseCall(close, underlyingSink, []) : () => resolved(undefined),
+                abort ? (reason) => promiseCall(abort, underlyingSink, [reason]) : () => resolved(undefined),
+                hwm, size);
         }
-        return Promise.resolve();
+        get locked() { return this.#stream.writer !== null; }
+        abort(reason = undefined) {
+            if (!writableOf(this)) return rejected(new TypeError('WritableStream.abort: not a WritableStream'));
+            if (this.#stream.writer) return rejected(new TypeError('WritableStream.abort: the stream is locked'));
+            return writableStreamAbort(this.#stream, reason);
+        }
+        close() {
+            if (!writableOf(this)) return rejected(new TypeError('WritableStream.close: not a WritableStream'));
+            if (this.#stream.writer) return rejected(new TypeError('WritableStream.close: the stream is locked'));
+            if (closeQueuedOrInFlight(this.#stream)) return rejected(new TypeError('WritableStream.close: the stream is closing'));
+            return writableStreamClose(this.#stream);
+        }
+        getWriter() { return this.#stream, new WritableStreamDefaultWriter(this); }
     }
 
-    function _rejectPending(stream, error) {
-        var queue = stream._queue;
-        while (queue.length > 0) {
-            var entry = queue.shift();
-            entry.reject(error);
+    class WritableStreamDefaultWriter {
+        #writer;
+        constructor(stream) {
+            needArgs(arguments, 1, 'WritableStreamDefaultWriter');
+            const record = writableOf(stream);
+            if (!record) throw new TypeError('WritableStreamDefaultWriter: the stream is not a WritableStream');
+            this.#writer = acquireWriter(record);
         }
-        var writer = stream._writer;
-        if (writer) {
-            if (writer._closedReject) {
-                writer._closedReject(error);
-                writer._closedReject = null;
+        static #refuse(value, member, open) {
+            if (typeof value !== 'object' || value === null || !(#writer in value)) {
+                return rejected(new TypeError(`WritableStreamDefaultWriter.${member}: not a writer`));
             }
-            if (writer._readyReject) {
-                writer._readyReject(error);
-                writer._readyReject = null;
-            }
-        }
-        if (stream._closePending) {
-            stream._closePending.reject(error);
-            stream._closePending = null;
-        }
-    }
-
-    // ── TransformStreamDefaultController ─────────────────────────────────────
-
-    function TransformStreamDefaultController(readable) {
-        this._readableController = null;
-        this._readable = readable;
-    }
-
-    TransformStreamDefaultController.prototype.enqueue = function(chunk) {
-        if (this._readableController) {
-            this._readableController.enqueue(chunk);
-        }
-    };
-
-    TransformStreamDefaultController.prototype.error = function(e) {
-        if (this._readableController) {
-            this._readableController.error(e);
-        }
-    };
-
-    TransformStreamDefaultController.prototype.terminate = function() {
-        if (this._readableController) {
-            this._readableController.close();
-        }
-    };
-
-    Object.defineProperty(TransformStreamDefaultController.prototype, 'desiredSize', {
-        get: function() {
-            if (this._readableController) {
-                return this._readableController.desiredSize;
+            if (open && !value.#writer.stream) {
+                return rejected(new TypeError(`WritableStreamDefaultWriter.${member}: the writer has released its lock`));
             }
             return null;
         }
-    });
-
-    // ── TransformStream ──────────────────────────────────────────────────────
-
-    function TransformStream(transformer, writableStrategy, readableStrategy) {
-        transformer = transformer || {};
-
-        var transformController = new TransformStreamDefaultController();
-        var self = this;
-
-        // Create the readable side
-        this.readable = new ReadableStream({
-            start: function(controller) {
-                transformController._readableController = controller;
+        get closed() { return WritableStreamDefaultWriter.#refuse(this, 'closed', false) || this.#writer.closed.promise; }
+        get ready() { return WritableStreamDefaultWriter.#refuse(this, 'ready', false) || this.#writer.ready.promise; }
+        get desiredSize() {
+            if (!this.#writer.stream) throw new TypeError('WritableStreamDefaultWriter.desiredSize: the writer has released its lock');
+            return writerDesiredSize(this.#writer);
+        }
+        abort(reason = undefined) {
+            return WritableStreamDefaultWriter.#refuse(this, 'abort', true) || writableStreamAbort(this.#writer.stream, reason);
+        }
+        close() {
+            const refused = WritableStreamDefaultWriter.#refuse(this, 'close', true);
+            if (refused) return refused;
+            const { stream } = this.#writer;
+            if (closeQueuedOrInFlight(stream)) {
+                return rejected(new TypeError('WritableStreamDefaultWriter.close: the stream is closing'));
             }
-        });
-
-        // The transform function
-        var transformFn = transformer.transform || function(chunk, controller) {
-            // Identity transform — pass through
-            controller.enqueue(chunk);
-        };
-
-        var flushFn = transformer.flush || null;
-
-        // Create the writable side
-        this.writable = new WritableStream({
-            start: function(controller) {
-                if (transformer.start) {
-                    return transformer.start(transformController);
-                }
-            },
-            write: function(chunk) {
-                try {
-                    var result = transformFn(chunk, transformController);
-                    return Promise.resolve(result).catch(function(e) {
-                        transformController.error(e);
-                        throw e;
-                    });
-                } catch (e) {
-                    transformController.error(e);
-                    throw e;
-                }
-            },
-            close: function() {
-                if (flushFn) {
-                    try {
-                        var result = flushFn(transformController);
-                        return Promise.resolve(result).then(function() {
-                            transformController.terminate();
-                        }).catch(function(e) {
-                            transformController.error(e);
-                            throw e;
-                        });
-                    } catch (e) {
-                        transformController.error(e);
-                        throw e;
-                    }
-                }
-                transformController.terminate();
-            },
-            abort: function(reason) {
-                transformController.error(reason);
-            }
-        });
+            return writableStreamClose(stream);
+        }
+        releaseLock() { if (this.#writer.stream) writerRelease(this.#writer); }
+        write(chunk = undefined) {
+            return WritableStreamDefaultWriter.#refuse(this, 'write', true) || writerWrite(this.#writer, chunk);
+        }
     }
 
-    // ── Refactor TextDecoderStream to use real TransformStream ───────────────
-
-    function TextDecoderStreamNew(encoding) {
-        var decoder = new TextDecoder(encoding || 'utf-8');
-        var ts = new TransformStream({
-            transform: function(chunk, controller) {
-                var text = decoder.decode(chunk, { stream: true });
-                if (text) controller.enqueue(text);
-            },
-            flush: function(controller) {
-                var final = decoder.decode();
-                if (final) controller.enqueue(final);
-            }
-        });
-        this.readable = ts.readable;
-        this.writable = ts.writable;
-        this.encoding = (encoding || 'utf-8').toLowerCase();
+    class WritableStreamDefaultController {
+        #controller;
+        constructor(secret, controller) {
+            if (secret !== SECRET) throw illegal();
+            this.#controller = controller;
+        }
+        get signal() { return this.#controller.abortController.signal; }
+        error(e = undefined) {
+            if (this.#controller.stream.state === 'writable') controllerError(this.#controller, e);
+        }
     }
 
-    // ── TextEncoderStream ────────────────────────────────────────────────────
+    // ---- queuing strategies ------------------------------------------------------------
 
-    function TextEncoderStream() {
-        var encoder = new TextEncoder();
-        var ts = new TransformStream({
-            transform: function(chunk, controller) {
-                controller.enqueue(encoder.encode(String(chunk)));
-            }
-        });
-        this.readable = ts.readable;
-        this.writable = ts.writable;
-        this.encoding = 'utf-8';
+    function strategyInit(init, what) {
+        needArgs({ length: init === undefined ? 0 : 1 }, 1, what);
+        const { highWaterMark } = dictionary(init, what);
+        if (highWaterMark === undefined) throw new TypeError(`${what}: highWaterMark is needed`);
+        return Number(highWaterMark);
+    }
+    // (One function each, the same for every instance.)
+    const byteSize = { size(chunk) { return chunk.byteLength; } }.size;
+    const countSize = { size() { return 1; } }.size;
+
+    class ByteLengthQueuingStrategy {
+        #hwm;
+        constructor(init) { this.#hwm = strategyInit(init, 'ByteLengthQueuingStrategy'); }
+        get highWaterMark() { return this.#hwm; }
+        get size() { return this.#hwm, byteSize; }
+    }
+    class CountQueuingStrategy {
+        #hwm;
+        constructor(init) { this.#hwm = strategyInit(init, 'CountQueuingStrategy'); }
+        get highWaterMark() { return this.#hwm; }
+        get size() { return this.#hwm, countSize; }
     }
 
-    // ── Expose ───────────────────────────────────────────────────────────────
+    for (const Class of [WritableStream, WritableStreamDefaultWriter, WritableStreamDefaultController,
+        ByteLengthQueuingStrategy, CountQueuingStrategy]) expose(Class);
 
-    globalThis.WritableStream = WritableStream;
-    globalThis.WritableStreamDefaultWriter = WritableStreamDefaultWriter;
-    globalThis.WritableStreamDefaultController = WritableStreamDefaultController;
-    globalThis.TransformStream = TransformStream;
-    globalThis.TransformStreamDefaultController = TransformStreamDefaultController;
-
-    // Replace the minimal TextDecoderStream with the real one
-    globalThis.TextDecoderStream = TextDecoderStreamNew;
-    globalThis.TextEncoderStream = TextEncoderStream;
+    web.streams = {
+        resolved, rejected, upon, transformed, handled, deferred, settled, noop, apply,
+        Queue, enqueueValueWithSize, dequeueValue, resetQueue,
+        readStrategy, hwmOf, sizeOf, readMethods, promiseCall, SECRET, illegal,
+        writableOf, createWritableStream, acquireWriter, writerRelease, writerWrite, writerDesiredSize,
+        writerCloseWithErrorPropagation, writableStreamAbort, closeQueuedOrInFlight, controllerErrorIfNeeded,
+    };
 })();

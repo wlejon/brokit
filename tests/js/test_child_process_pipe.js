@@ -19,12 +19,28 @@ function sh(script) {
                  : { file: 'sh',  args: ['-c', script] };
 }
 
-// ── default stdio is still 'ignore' (no pipes, no behaviour change) ─────────
+// ── the default is 'pipe', and 'ignore' opens none ─────────────────────────
 
-const quiet = cp.spawn(sh('echo hidden').file, sh('echo hidden').args);
-assert(quiet.stdout === null, 'default spawn has no stdout stream');
-assert(quiet.stderr === null, 'default spawn has no stderr stream');
-assert(quiet.stdin === null, 'default spawn has no stdin stream');
+const bare = cp.spawn(sh('echo by default').file, sh('echo by default').args);
+assert(bare.stdin !== null && bare.stdout !== null && bare.stderr !== null, 'default spawn has all three streams');
+let bareOut = '';
+bare.stdout.on('data', function (c) { bareOut += c; });
+bare.on('close', function () {
+    assert(bareOut.indexOf('by default') === 0, 'default spawn delivers output: ' + JSON.stringify(bareOut));
+});
+
+const filePath = path.join(os.tmpdir(), 'brokit_cp_file_' + process.pid + '.txt');
+const toFile = cp.spawn(sh('echo to a file').file, sh('echo to a file').args, { stdoutFile: filePath });
+assert(toFile.stdout === null, 'stdoutFile alone opens no pipes');
+toFile.on('close', function () {
+    assert(fs.readFileSync(filePath, 'utf8').indexOf('to a file') === 0, 'and the file has the output');
+    try { fs.unlinkSync(filePath); } catch (e) { /* best effort */ }
+});
+
+const quiet = cp.spawn(sh('echo hidden').file, sh('echo hidden').args, { stdio: 'ignore' });
+assert(quiet.stdout === null, "stdio 'ignore' has no stdout stream");
+assert(quiet.stderr === null, "stdio 'ignore' has no stderr stream");
+assert(quiet.stdin === null, "stdio 'ignore' has no stdin stream");
 
 let quietExited = false, quietClosed = false;
 quiet.on('exit', function () { quietExited = true; });

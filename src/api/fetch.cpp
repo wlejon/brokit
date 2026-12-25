@@ -3,6 +3,7 @@
 #include "api/arg_reader.h"
 #include "api/fetch_internal.h"
 #include "api/object_builder.h"
+#include "compress/stream.h"
 #include "embed/embed_unread_options.h"
 
 #include <atomic>
@@ -29,7 +30,6 @@ struct FetchRequest {
 
     PersistentSlot promise;
 
-    std::vector<uint8_t> body;
     std::vector<std::string> headers;
     long statusCode = 0;
     std::string statusText;
@@ -49,6 +49,14 @@ struct FetchRequest {
     bool hasReceivedData = false;
     std::vector<std::vector<uint8_t>> chunks;
     PersistentSlot waitCallback;
+
+    // The last response's Content-Encoding, taken off as the body comes;
+    // `decoder` is null for a body that is as it was sent.
+    std::string contentEncoding;
+    std::unique_ptr<compress::Stream> decoder;
+    bool decoded = false;         // the encoded body is over
+    uint64_t bodyBytes = 0;       // of the body as the page gets it
+    std::string decodeError;
 
     // A file:, data: or blob: response, already built, waiting for the next
     // tick to settle the promise. Held here rather than resolved in fetch()
@@ -138,7 +146,7 @@ void reportFetch(const FetchRequest& req, CURL* easy) {
         curl_easy_getinfo(easy, CURLINFO_HEADER_SIZE, &headers);
         curl_easy_getinfo(easy, CURLINFO_HTTP_VERSION, &version);
         t.transferred = static_cast<double>(down) + static_cast<double>(headers);
-        t.decoded = static_cast<double>(req.body.size());
+        t.decoded = static_cast<double>(req.bodyBytes);
         t.protocol = version == CURL_HTTP_VERSION_2_0   ? "h2"
                      : version == CURL_HTTP_VERSION_1_1 ? "http/1.1"
                      : version == CURL_HTTP_VERSION_1_0 ? "http/1.0"
@@ -187,13 +195,40 @@ static int prereqCallback(void* clientp, char*, char*, int, int)
 // ---------------------------------------------------------------------------
 // curl callbacks and HTTP responses
 // ---------------------------------------------------------------------------
+
+// Hands the page what `in` decodes to. False, with decodeError set, for a body
+// that is damaged or too large.
+static bool decodeBody(FetchRequest& req, std::span<const uint8_t> in, compress::Op op)
+{
+    constexpr uint64_t kMostDecoded = uint64_t{1} << 30;
+    if (req.decoded) return true;   // (what follows the encoded body is not part of it)
+    std::vector<uint8_t> out;
+    std::string error;
+    const compress::Status s =
+        compress::pump(*req.decoder, in, op, out, static_cast<size_t>(kMostDecoded - req.bodyBytes), &error);
+    if (s == compress::Status::Error) {
+        req.decodeError = "fetch: the response's Content-Encoding (" + req.contentEncoding + ") cannot be decoded: " + error;
+        return false;
+    }
+    req.decoded = s == compress::Status::End;
+    req.bodyBytes += out.size();
+    if (!out.empty()) req.chunks.push_back(std::move(out));
+    return true;
+}
+
 static size_t writeCallback(char* ptr, size_t size, size_t nmemb, void* userdata)
 {
     auto* req = static_cast<FetchRequest*>(userdata);
     size_t bytes = size * nmemb;
-    req->body.insert(req->body.end(), ptr, ptr + bytes);
-    req->chunks.emplace_back(ptr, ptr + bytes);
+    if (!bytes) return 0;
+    if (!req->hasReceivedData) req->decoder = compress::makeContentDecoder(req->contentEncoding);
     req->hasReceivedData = true;
+    if (req->decoder) {
+        const std::span<const uint8_t> in(reinterpret_cast<const uint8_t*>(ptr), bytes);
+        return decodeBody(*req, in, compress::Op::Process) ? bytes : CURL_WRITEFUNC_ERROR;
+    }
+    req->chunks.emplace_back(ptr, ptr + bytes);
+    req->bodyBytes += bytes;
     return bytes;
 }
 
@@ -206,6 +241,10 @@ static size_t headerCallback(char* buffer, size_t size, size_t nitems, void* use
         line.pop_back();
     if (!line.empty()) {
         if (line.find("HTTP/") == 0) {
+            // (Those of a redirect are not the answer's.)
+            req->headers.clear();
+            req->statusText.clear();
+            req->contentEncoding.clear();
             auto spacePos = line.find(' ');
             if (spacePos != std::string::npos) {
                 auto secondSpace = line.find(' ', spacePos + 1);
@@ -214,6 +253,11 @@ static size_t headerCallback(char* buffer, size_t size, size_t nitems, void* use
                 }
             }
         } else {
+            if (const size_t colon = line.find(':');
+                colon != std::string::npos && curl_strequal(line.substr(0, colon).c_str(), "content-encoding")) {
+                if (!req->contentEncoding.empty()) req->contentEncoding += ',';
+                req->contentEncoding += line.substr(colon + 1);
+            }
             req->headers.push_back(line);
         }
     }
@@ -223,32 +267,15 @@ static size_t headerCallback(char* buffer, size_t size, size_t nitems, void* use
 // Build a Response object for a streaming response
 static bronze::Value buildStreamingResponse(FetchRequest* req)
 {
-    ObjectBuilder resp;
-    resp.set("status", static_cast<double>(req->statusCode));
-    resp.set("statusText", req->statusText);
-    resp.set("ok", req->statusCode >= 200 && req->statusCode < 300);
-    resp.set("url", req->url);
-    resp.set("headers", buildHeaders(req->headers));
-    resp.set("__streamId", static_cast<double>(req->streamId));
-
-    callInternal("applyStreamingBody", std::array<bronze::Value, 1>{resp.build()});
-    return resp.build();
+    return buildResponse(static_cast<int>(req->statusCode), req->statusText, req->url, req->headers, std::nullopt,
+                         req->streamId);
 }
 
-// Build a Response for a completed response
+// Build a Response for one that is over and had no body
 static bronze::Value buildCompleteResponse(FetchRequest* req)
 {
-    ObjectBuilder resp;
-    resp.set("status", static_cast<double>(req->statusCode));
-    resp.set("statusText", req->statusText);
-    resp.set("ok", req->statusCode >= 200 && req->statusCode < 300);
-    resp.set("url", req->url);
-    resp.set("headers", buildHeaders(req->headers));
-    resp.set("__body", ev::createArrayBuffer(std::span<const uint8_t>(req->body.data(), req->body.size())));
-    resp.set("__streamId", static_cast<double>(req->streamId));
-
-    callInternal("applyCompleteBody", std::array<bronze::Value, 1>{resp.build()});
-    return resp.build();
+    return buildResponse(static_cast<int>(req->statusCode), req->statusText, req->url, req->headers,
+                         std::span<const uint8_t>());
 }
 
 // ---------------------------------------------------------------------------
@@ -290,6 +317,7 @@ static bronze::Value js_fetch_stream_read(bronze::Value, std::span<const bronze:
         obj.set("done", true);
         obj.set("value", ev::undefined());
         if (!req->revokedBy.empty()) obj.set("error", newAccessError(req->revokedBy, kNetDeniedCode));
+        else if (!req->decodeError.empty()) obj.set("error", newError("TypeError", req->decodeError));
         if (req->headersResolved && !req->easy) {
             s.streams.erase(it);
         }
@@ -518,6 +546,7 @@ static bronze::Value js_fetch_tick(bronze::Value, std::span<const bronze::Value>
 
         const bool wasStreaming = req->headersResolved;
         const CURLcode result = msg->data.result;
+        if (req->decoder && req->decodeError.empty()) decodeBody(*req, {}, compress::Op::Finish);
         if (!wasStreaming && result == CURLE_OK) {
             curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &req->statusCode);
             char* effectiveUrl = nullptr;
@@ -671,8 +700,8 @@ static bronze::Value js_fetch(bronze::Value, std::span<const bronze::Value> args
     curl_easy_setopt(req->easy, CURLOPT_MAXREDIRS, 10L);
     curl_easy_setopt(req->easy, CURLOPT_CONNECTTIMEOUT, 30L);
     curl_easy_setopt(req->easy, CURLOPT_USERAGENT, "brokit/0.5");
-    curl_easy_setopt(req->easy, CURLOPT_ACCEPT_ENCODING, "");
 
+    bool ownEncodings = false, ranged = false;   // Accept-Encoding and Range among the caller's headers
     if (args.size() >= 2 && ev::isObject(args[1])) {
         // A reference into the rooted args span: it stays current across the
         // allocating calls below, where a copy would go stale.
@@ -739,6 +768,8 @@ static bronze::Value js_fetch(bronze::Value, std::span<const bronze::Value> args
                 return ev::throwTypeError("fetch: invalid HTTP method");
             }
             curl_easy_setopt(req->easy, CURLOPT_CUSTOMREQUEST, method.c_str());
+            // (Else curl waits for the body its Content-Length tells of.)
+            if (method == "HEAD") curl_easy_setopt(req->easy, CURLOPT_NOBODY, 1L);
             if (method == "POST" || method == "PUT" || method == "PATCH") {
                 sendsBody = true;
                 curl_easy_setopt(req->easy, CURLOPT_POST, 1L);
@@ -765,6 +796,8 @@ static bronze::Value js_fetch(bronze::Value, std::span<const bronze::Value> args
                                 hasHeaderCtrl(v)) {
                                 return ev::throwTypeError("fetch: invalid HTTP header");
                             }
+                            if (curl_strequal(key.c_str(), "accept-encoding")) ownEncodings = true;
+                            if (curl_strequal(key.c_str(), "range")) ranged = true;
                             std::string line = key + ": " + v;
                             req->requestHeaders = curl_slist_append(req->requestHeaders, line.c_str());
                         }
@@ -783,10 +816,6 @@ static bronze::Value js_fetch(bronze::Value, std::span<const bronze::Value> args
             req->requestBody.assign(body.begin(), body.end());
         }
 
-        if (req->requestHeaders) {
-            curl_easy_setopt(req->easy, CURLOPT_HTTPHEADER, req->requestHeaders);
-        }
-
         // With none, curl would read the body from stdin, and wait there for good.
         if (sendsBody || !req->requestBody.empty()) {
             curl_easy_setopt(req->easy, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(req->requestBody.size()));
@@ -794,6 +823,13 @@ static bronze::Value js_fetch(bronze::Value, std::span<const bronze::Value> args
                              req->requestBody.empty() ? "" : reinterpret_cast<const char*>(req->requestBody.data()));
         }
     }
+
+    if (!ownEncodings) {
+        // (Part of an encoded body cannot be decoded.)
+        const std::string line = "Accept-Encoding: " + std::string(ranged ? "identity" : compress::kAcceptEncoding);
+        req->requestHeaders = curl_slist_append(req->requestHeaders, line.c_str());
+    }
+    curl_easy_setopt(req->easy, CURLOPT_HTTPHEADER, req->requestHeaders);
 
     req->promise.set(ev::createPromise());
 

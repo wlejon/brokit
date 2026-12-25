@@ -1,686 +1,338 @@
+// Request, Response and fetch (the Fetch Standard) over the native fetch
+// (fetch.cpp). Headers and bodies are fetch_body.js's.
 (function() {
-    // -----------------------------------------------------------------------
-    // Headers
-    // -----------------------------------------------------------------------
-    function Headers(init) {
-        this._map = {};  // lowercase name -> [value, ...]
-        if (init instanceof Headers) {
-            var self = this;
-            init.forEach(function(v, k) { self.append(k, v); });
-        } else if (Array.isArray(init)) {
-            for (var i = 0; i < init.length; i++) {
-                this.append(init[i][0], init[i][1]);
-            }
-        } else if (init && typeof init === 'object') {
-            var keys = Object.keys(init);
-            for (var i = 0; i < keys.length; i++) {
-                this.append(keys[i], init[keys[i]]);
-            }
-        }
+    'use strict';
+
+    const web = globalThis.__brokit_web;
+    const { expose, usv, byteString, needArgs, dictionary } = web.idl;
+    const { streams } = web;
+    const {
+        TOKEN, listOf, newList, wrapHeaders, fill, has, append, extract, newBody, isUnusable, consume, cloneBody, takeBody, addBody,
+    } = web.fetch;
+    const { AbortSignal, AbortController, Blob } = globalThis;
+    const INTERNAL = Symbol('fetch');
+
+    // ---- URLs ------------------------------------------------------------------
+
+    // What a relative URL is relative to: the document, or a worker's script.
+    // Undefined where there is neither (brokit by itself), and a relative URL is
+    // a file's path there.
+    function baseUrl() {
+        const { document, location } = globalThis;
+        const base = (document && document.baseURI) || (location && location.href);
+        // (Nothing is relative to about:blank.)
+        return base && web.urlParse('x', base) !== null ? base : undefined;
     }
 
-    Headers.prototype.append = function(name, value) {
-        var key = String(name).toLowerCase();
-        var val = String(value);
-        if (!this._map[key]) this._map[key] = [];
-        this._map[key].push(val);
-    };
-
-    Headers.prototype.delete = function(name) {
-        delete this._map[String(name).toLowerCase()];
-    };
-
-    Headers.prototype.get = function(name) {
-        var arr = this._map[String(name).toLowerCase()];
-        return arr ? arr.join(', ') : null;
-    };
-
-    Headers.prototype.has = function(name) {
-        return String(name).toLowerCase() in this._map;
-    };
-
-    Headers.prototype.set = function(name, value) {
-        this._map[String(name).toLowerCase()] = [String(value)];
-    };
-
-    Headers.prototype.forEach = function(callback, thisArg) {
-        var keys = Object.keys(this._map);
-        for (var i = 0; i < keys.length; i++) {
-            callback.call(thisArg, this._map[keys[i]].join(', '), keys[i], this);
+    // { url, given }: the URL a request has, and what the native fetch is given.
+    // A path from the root ("/lib/x", a mounted folder's) or of a drive goes to
+    // it as it was written.
+    function resolve(input, what) {
+        const local = /^[A-Za-z]:[\\/]/.test(input);
+        const base = baseUrl();
+        const bad = () => new TypeError(`${what}: '${input}' is no URL`);
+        const relative = local || web.urlParse(input) === null;
+        if (relative && (local || base === undefined)) {
+            if (!local && /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(input)) throw bad();
+            return { url: input, given: input, blob: null };
         }
-    };
-
-    Headers.prototype.entries = function() {
-        var keys = Object.keys(this._map);
-        var map = this._map;
-        var idx = 0;
-        return {
-            next: function() {
-                if (idx >= keys.length) return { done: true, value: undefined };
-                var k = keys[idx++];
-                return { done: false, value: [k, map[k].join(', ')] };
-            },
-            [Symbol.iterator]: function() { return this; }
-        };
-    };
-
-    Headers.prototype.keys = function() {
-        var keys = Object.keys(this._map);
-        var idx = 0;
-        return {
-            next: function() {
-                if (idx >= keys.length) return { done: true, value: undefined };
-                return { done: false, value: keys[idx++] };
-            },
-            [Symbol.iterator]: function() { return this; }
-        };
-    };
-
-    Headers.prototype.values = function() {
-        var keys = Object.keys(this._map);
-        var map = this._map;
-        var idx = 0;
-        return {
-            next: function() {
-                if (idx >= keys.length) return { done: true, value: undefined };
-                return { done: false, value: map[keys[idx++]].join(', ') };
-            },
-            [Symbol.iterator]: function() { return this; }
-        };
-    };
-
-    Headers.prototype[Symbol.iterator] = Headers.prototype.entries;
-    Headers.prototype[Symbol.toStringTag] = 'Headers';
-
-    // Internal: convert Headers to plain object for native fetch
-    Headers.prototype._toObject = function() {
-        var obj = {};
-        var keys = Object.keys(this._map);
-        for (var i = 0; i < keys.length; i++) {
-            obj[keys[i]] = this._map[keys[i]].join(', ');
-        }
-        return obj;
-    };
-
-    globalThis.Headers = Headers;
-
-    // -----------------------------------------------------------------------
-    // Response
-    // -----------------------------------------------------------------------
-    function Response(body, init) {
-        init = init || {};
-        this.status = init.status !== undefined ? init.status : 200;
-        this.statusText = init.statusText !== undefined ? init.statusText : '';
-        this.ok = this.status >= 200 && this.status < 300;
-        this.headers = init.headers instanceof Headers
-            ? init.headers : new Headers(init.headers);
-        this.url = init.url || '';
-        this.bodyUsed = false;
-        this._body = body !== undefined && body !== null ? body : null;
-
-        // Eagerly encode body to bytes for consistency
-        if (typeof this._body === 'string') {
-            this._bodyBytes = new TextEncoder().encode(this._body);
-        } else if (this._body instanceof ArrayBuffer) {
-            this._bodyBytes = new Uint8Array(this._body);
-        } else if (this._body instanceof Uint8Array) {
-            this._bodyBytes = this._body;
-        } else if (this._body instanceof Blob) {
-            // Deferred: use the blob's async methods.
-            this._bodyBlob = this._body;
-            this._bodyBytes = null;
-        } else if (this._body && typeof this._body.getReader === 'function') {
-            // A ReadableStream body. This is the shape a progress-reporting
-            // loader hands back: it reads the original response's stream, wraps
-            // it in one of its own, and passes that to `new Response(stream)` —
-            // three.js's FileLoader does precisely this — so a Response that
-            // cannot take a stream body breaks every loader built on it.
-            this._bodyStream = this._body;
-            this._bodyBytes = null;
-        } else if (this._body === null) {
-            this._bodyBytes = new Uint8Array(0);
-        }
-
-        // `body` is a ReadableStream when there is one to read. Reporting null
-        // for a response that has a body makes it look bodyless to anything
-        // that feature-detects streaming — three.js's FileLoader reads
-        // `response.body.getReader` and throws on the null — so the stream is
-        // built here even though every consumer method below answers from the
-        // bytes directly.
-        this.body = null;
-        if (this._bodyStream) {
-            this.body = this._bodyStream;
-        } else if (this._body !== null && typeof ReadableStream === 'function') {
-            var self = this;
-            var emitted = false;
-            this.body = new ReadableStream({
-                pull: function (controller) {
-                    if (emitted) { controller.close(); return; }
-                    emitted = true;
-                    if (self._bodyBytes) {
-                        controller.enqueue(new Uint8Array(self._bodyBytes));
-                        return;
-                    }
-                    // Blob body: its bytes only come back asynchronously.
-                    return self._bodyBlob.arrayBuffer().then(function (buf) {
-                        controller.enqueue(new Uint8Array(buf));
-                    });
-                }
-            });
-        }
+        const parts = web.urlParse(input, relative ? base : undefined);
+        if (parts === null) throw bad();
+        const [url, , , username, password] = parts.split('\n');
+        if (username !== '' || password !== '') throw new TypeError(`${what}: '${input}' has credentials in it`);
+        // (From a page at the top, what it wrote is a path from the app's folder.)
+        const asWritten = relative && /^bro:/.test(base) && (input[0] === '/' || /^bro:\/\/[^/]*\/[^/]*$/.test(base.replace(/[?#].*$/, '')));
+        const given = asWritten ? input : withoutHash(url);
+        // (A blob: URL is the Blob it is now, though it be revoked after.)
+        return { url, given, blob: isBlobUrl(url) ? web.objectUrls.blobAt(given) : null };
     }
+    const isBlobUrl = (url) => url.startsWith('blob:');
+    const withoutHash = (url) => (url.includes('#') ? url.slice(0, url.indexOf('#')) : url);
 
-    // Read a ReadableStream body to completion. The consumer methods all need
-    // the whole thing, so the chunks are joined once and cached on the response
-    // — text() after arrayBuffer() would otherwise find the stream drained.
-    function drainStream(resp) {
-        if (resp._bodyBytes) return Promise.resolve(resp._bodyBytes);
-        var stream = resp._bodyStream || (typeof resp.body === 'object' && resp.body) || resp._stream;
-        if (!stream) return Promise.resolve(new Uint8Array(0));
-        var reader = stream.getReader();
-        var chunks = [];
-        var total = 0;
-        return (function pump() {
-            return reader.read().then(function (r) {
-                if (r.done) {
-                    var out = new Uint8Array(total);
-                    var offset = 0;
-                    for (var i = 0; i < chunks.length; i++) {
-                        out.set(chunks[i], offset);
-                        offset += chunks[i].length;
-                    }
-                    resp._bodyBytes = out;
-                    return out;
-                }
-                var chunk = r.value instanceof Uint8Array
-                    ? r.value : new Uint8Array(r.value);
-                chunks.push(chunk);
-                total += chunk.length;
-                return pump();
-            });
-        })();
-    }
+    // ---- Response ----------------------------------------------------------------
 
-    Response.prototype.text = function() {
-        if (this.bodyUsed) return Promise.reject(new TypeError('Body already consumed'));
-        this.bodyUsed = true;
-        if (this._bodyBlob) return this._bodyBlob.text();
-        if (this._bodyStream) {
-            return drainStream(this).then(function (bytes) {
-                return new TextDecoder().decode(bytes);
-            });
-        }
-        return Promise.resolve(new TextDecoder().decode(this._bodyBytes));
-    };
+    const NULL_BODY = [101, 103, 204, 205, 304];
+    let responseOf;     // a Response's record; undefined for anything else
 
-    Response.prototype.json = function() {
-        return this.text().then(function(t) { return JSON.parse(t); });
-    };
-
-    Response.prototype.arrayBuffer = function() {
-        if (this.bodyUsed) return Promise.reject(new TypeError('Body already consumed'));
-        this.bodyUsed = true;
-        if (this._bodyBlob) return this._bodyBlob.arrayBuffer();
-        if (this._bodyStream) {
-            return drainStream(this).then(function (bytes) {
-                return bytes.buffer.slice(bytes.byteOffset,
-                                          bytes.byteOffset + bytes.byteLength);
-            });
-        }
-        return Promise.resolve(this._bodyBytes.buffer.slice(
-            this._bodyBytes.byteOffset,
-            this._bodyBytes.byteOffset + this._bodyBytes.byteLength));
-    };
-
-    Response.prototype.blob = function() {
-        if (this.bodyUsed) return Promise.reject(new TypeError('Body already consumed'));
-        this.bodyUsed = true;
-        var ct = this.headers.get('content-type') || '';
-        if (this._bodyBlob) return Promise.resolve(this._bodyBlob);
-        if (this._bodyStream) {
-            return drainStream(this).then(function (bytes) {
-                return new Blob([bytes], { type: ct });
-            });
-        }
-        return Promise.resolve(new Blob([this._bodyBytes], { type: ct }));
-    };
-
-    Response.prototype.clone = function() {
-        if (this.bodyUsed) throw new TypeError('Cannot clone a consumed response');
-        if (this.body && this.body.locked) throw new TypeError('Cannot clone a response with locked body');
-        var body;
-        if (this._bodyBlob) {
-            body = this._bodyBlob;
-        } else if (this._bodyBytes) {
-            body = this._bodyBytes.slice(0);
-        } else if (this.body && typeof this.body.tee === 'function') {
-            var branches = this.body.tee();
-            this.body = branches[0];
-            this._bodyStream = branches[0];
-            body = branches[1];
-        } else if (this._bodyStream && typeof this._bodyStream.tee === 'function') {
-            var branches = this._bodyStream.tee();
-            this._bodyStream = branches[0];
-            this.body = branches[0];
-            body = branches[1];
-        } else {
-            body = null;
-        }
-        var r = new Response(body, {
-            status: this.status,
-            statusText: this.statusText,
-            headers: new Headers(this.headers)
-        });
-        r.url = this.url;
-        r.ok = this.ok;
-        return r;
-    };
-
-    Response.prototype[Symbol.toStringTag] = 'Response';
-
-    Response.error = function() {
-        var r = new Response(null, { status: 0, statusText: '' });
-        r.ok = false;
-        return r;
-    };
-
-    Response.redirect = function(url, status) {
-        status = status || 302;
-        return new Response(null, {
-            status: status,
-            headers: { 'location': url }
-        });
-    };
-
-    Response.json = function(data, init) {
-        init = init || {};
-        var headers = new Headers(init.headers);
-        if (!headers.has('content-type')) {
-            headers.set('content-type', 'application/json');
-        }
-        return new Response(JSON.stringify(data), {
-            status: init.status !== undefined ? init.status : 200,
-            statusText: init.statusText || '',
-            headers: headers
-        });
-    };
-
-    globalThis.Response = Response;
-
-    // -----------------------------------------------------------------------
-    // Request
-    // -----------------------------------------------------------------------
-    function Request(input, init) {
-        init = init || {};
-
-        if (input instanceof Request) {
-            this.url = init.url || input.url;
-            this.method = (init.method || input.method || 'GET').toUpperCase();
-            this.headers = new Headers(init.headers || input.headers);
-            this._body = init.body !== undefined ? init.body : input._body;
-            this.signal = init.signal !== undefined ? init.signal : input.signal;
-        } else {
-            this.url = String(input);
-            this.method = (init.method || 'GET').toUpperCase();
-            this.headers = new Headers(init.headers);
-            this._body = init.body !== undefined ? init.body : null;
-            this.signal = init.signal || null;
-        }
-
-        this.bodyUsed = false;
-        this._bodyBytes = null;
-        this._bodyBlob = null;
-        this._bodyStream = null;
-        this._stream = null;
-
-        if (this._body !== null && this._body !== undefined) {
-            if (typeof this._body === 'string') {
-                this._bodyBytes = new TextEncoder().encode(this._body);
-            } else if (this._body instanceof ArrayBuffer) {
-                this._bodyBytes = new Uint8Array(this._body);
-            } else if (ArrayBuffer.isView(this._body)) {
-                this._bodyBytes = new Uint8Array(this._body.buffer, this._body.byteOffset, this._body.byteLength);
-            } else if (typeof Blob !== 'undefined' && this._body instanceof Blob) {
-                this._bodyBlob = this._body;
-            } else if (this._body && typeof this._body.getReader === 'function') {
-                this._bodyStream = this._body;
-            }
-        }
-    }
-
-    Object.defineProperty(Request.prototype, 'body', {
-        get: function() {
-            if (this._body === null || this._body === undefined) return null;
-            if (this._bodyStream) return this._bodyStream;
-            if (this._stream) return this._stream;
-            if (typeof ReadableStream !== 'function') return null;
-            var self = this;
-            var emitted = false;
-            this._stream = new ReadableStream({
-                pull: function(controller) {
-                    if (emitted) { controller.close(); return; }
-                    emitted = true;
-                    if (self._bodyBytes) {
-                        controller.enqueue(new Uint8Array(self._bodyBytes));
-                        return;
-                    }
-                    if (self._bodyBlob) {
-                        return self._bodyBlob.arrayBuffer().then(function(buf) {
-                            controller.enqueue(new Uint8Array(buf));
-                        });
-                    }
-                    if (typeof FormData !== 'undefined' && self._body instanceof FormData) {
-                        return serializeFormData(self._body).then(function(res) {
-                            controller.enqueue(res.body);
-                        });
-                    }
-                    var bytes = new TextEncoder().encode(String(self._body));
-                    controller.enqueue(bytes);
-                }
-            });
-            return this._stream;
-        },
-        enumerable: true,
-        configurable: true
+    const newResponse = (record) => new Response(INTERNAL, {
+        type: 'default', url: '', status: 200, statusText: '', headers: newList(), redirected: false, body: null, wrapper: null, ...record,
     });
 
-    Request.prototype.text = function() {
-        if (this.bodyUsed) return Promise.reject(new TypeError('Body already consumed'));
-        this.bodyUsed = true;
-        if (this._body === null || this._body === undefined) return Promise.resolve('');
-        if (this._bodyBlob) return this._bodyBlob.text();
-        if (this._bodyStream || (this._stream && this._stream.locked)) {
-            return drainStream(this).then(function(bytes) {
-                return new TextDecoder().decode(bytes);
-            });
+    // [body, type] of `body`, set on the record as an init asks.
+    function initResponse(record, init, [body, type], what) {
+        const { status, statusText, headers, url } = dictionary(init, what);
+        if (status !== undefined) {
+            const n = Math.trunc(Number(status)) & 0xFFFF;
+            if (n < 200 || n > 599) throw new RangeError(`${what}: the status ${status} is not from 200 to 599`);
+            record.status = n;
         }
-        if (this._bodyBytes) return Promise.resolve(new TextDecoder().decode(this._bodyBytes));
-        if (typeof FormData !== 'undefined' && this._body instanceof FormData) {
-            return serializeFormData(this._body).then(function(res) {
-                return new TextDecoder().decode(res.body);
-            });
+        if (statusText !== undefined) {
+            record.statusText = byteString(statusText, what);
+            if (/[^\t\x20-\x7E\x80-\xFF]/.test(record.statusText)) throw new TypeError(`${what}: '${statusText}' is no status text`);
         }
-        return Promise.resolve(String(this._body));
-    };
-
-    Request.prototype.json = function() {
-        return this.text().then(function(t) { return JSON.parse(t); });
-    };
-
-    Request.prototype.arrayBuffer = function() {
-        if (this.bodyUsed) return Promise.reject(new TypeError('Body already consumed'));
-        this.bodyUsed = true;
-        if (this._body === null || this._body === undefined) return Promise.resolve(new ArrayBuffer(0));
-        if (this._bodyBlob) return this._bodyBlob.arrayBuffer();
-        if (this._bodyStream || (this._stream && this._stream.locked)) {
-            return drainStream(this).then(function(bytes) {
-                return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-            });
-        }
-        if (this._bodyBytes) {
-            return Promise.resolve(this._bodyBytes.buffer.slice(
-                this._bodyBytes.byteOffset,
-                this._bodyBytes.byteOffset + this._bodyBytes.byteLength
-            ));
-        }
-        if (typeof FormData !== 'undefined' && this._body instanceof FormData) {
-            return serializeFormData(this._body).then(function(res) {
-                return res.body.buffer.slice(res.body.byteOffset, res.body.byteOffset + res.body.byteLength);
-            });
-        }
-        var bytes = new TextEncoder().encode(String(this._body));
-        return Promise.resolve(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
-    };
-
-    Request.prototype.blob = function() {
-        if (this.bodyUsed) return Promise.reject(new TypeError('Body already consumed'));
-        this.bodyUsed = true;
-        var ct = this.headers.get('content-type') || '';
-        if (this._body === null || this._body === undefined) return Promise.resolve(new Blob([], { type: ct }));
-        if (this._bodyBlob) return Promise.resolve(this._bodyBlob);
-        if (this._bodyStream || (this._stream && this._stream.locked)) {
-            return drainStream(this).then(function(bytes) {
-                return new Blob([bytes], { type: ct });
-            });
-        }
-        if (this._bodyBytes) return Promise.resolve(new Blob([this._bodyBytes], { type: ct }));
-        if (typeof FormData !== 'undefined' && this._body instanceof FormData) {
-            return serializeFormData(this._body).then(function(res) {
-                return new Blob([res.body], { type: ct || res.contentType });
-            });
-        }
-        var bytes = new TextEncoder().encode(String(this._body));
-        return Promise.resolve(new Blob([bytes], { type: ct }));
-    };
-
-    Request.prototype.clone = function() {
-        if (this.bodyUsed) throw new TypeError('Cannot clone a consumed request');
-        var stream = this._bodyStream || this._stream;
-        if (stream && stream.locked) throw new TypeError('Cannot clone a request with locked body');
-        var body = this._body;
-        if (this._bodyBlob) {
-            body = this._bodyBlob;
-        } else if (this._bodyBytes) {
-            body = this._bodyBytes.slice(0);
-        } else if (stream && typeof stream.tee === 'function') {
-            var branches = stream.tee();
-            this._bodyStream = branches[0];
-            this._stream = branches[0];
-            body = branches[1];
-        }
-        return new Request(this.url, {
-            method: this.method,
-            headers: new Headers(this.headers),
-            body: body,
-            signal: this.signal
-        });
-    };
-
-    Request.prototype[Symbol.toStringTag] = 'Request';
-
-    globalThis.Request = Request;
-
-    // -----------------------------------------------------------------------
-    // FormData multipart serialization
-    // -----------------------------------------------------------------------
-
-    // Generate a random boundary string
-    function generateBoundary() {
-        var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-        var boundary = '----brokit';
-        for (var i = 0; i < 24; i++) {
-            boundary += chars.charAt(Math.floor(Math.random() * chars.length));
-        }
-        return boundary;
+        if (headers !== undefined) fill(record.headers, headers);
+        // (A host's own: a response it kept, or that a service worker made.)
+        if (url !== undefined) record.url = `${url}`;
+        if (body === null) return;
+        if (NULL_BODY.includes(record.status)) throw new TypeError(`${what}: a response with the status ${record.status} has no body`);
+        record.body = body;
+        if (type !== null && !has(record.headers, 'content-type')) append(record.headers, 'content-type', type);
     }
 
-    // Serialize FormData to multipart/form-data byte buffer
-    // Returns Promise<{ body: Uint8Array, contentType: string }>
-    // For File/Blob entries, extracts raw bytes without String.fromCharCode / UTF-8 conversion.
-    function serializeFormData(fd) {
-        var boundary = generateBoundary();
-        var encoder = new TextEncoder();
-        var items = [];
+    class Response {
+        #record;
+        static { responseOf = (value) => (typeof value === 'object' && value !== null && #record in value ? value.#record : undefined); }
 
-        fd.forEach(function(value, name) {
-            if (value instanceof File) {
-                var header = '--' + boundary + '\r\n' +
-                    'Content-Disposition: form-data; name="' + name + '"; filename="' + value.name + '"\r\n' +
-                    'Content-Type: ' + (value.type || 'application/octet-stream') + '\r\n\r\n';
-                items.push({ header: encoder.encode(header), file: value });
-            } else if (value instanceof Blob) {
-                var header = '--' + boundary + '\r\n' +
-                    'Content-Disposition: form-data; name="' + name + '"; filename="blob"\r\n' +
-                    'Content-Type: ' + (value.type || 'application/octet-stream') + '\r\n\r\n';
-                items.push({ header: encoder.encode(header), file: value });
-            } else {
-                var header = '--' + boundary + '\r\n' +
-                    'Content-Disposition: form-data; name="' + name + '"\r\n\r\n';
-                var valBytes = encoder.encode(String(value));
-                items.push({ header: encoder.encode(header), data: valBytes });
-            }
-        });
-
-        var crlf = new Uint8Array([13, 10]);
-        var footer = encoder.encode('--' + boundary + '--\r\n');
-        var contentType = 'multipart/form-data; boundary=' + boundary;
-
-        var promises = items.map(function(item) {
-            if (item.data) {
-                return Promise.resolve([item.header, item.data, crlf]);
-            }
-            return item.file.arrayBuffer().then(function(ab) {
-                return [item.header, new Uint8Array(ab), crlf];
+        constructor(body = null, init = undefined) {
+            if (body === INTERNAL) { this.#record = init; return; }
+            this.#record = { type: 'default', url: '', status: 200, statusText: '', headers: newList(), redirected: false, body: null, wrapper: null };
+            dictionary(init, 'Response');
+            initResponse(this.#record, init, body === null ? [null, null] : extract(body), 'Response');
+        }
+        static error() { return newResponse({ type: 'error', status: 0, headers: newList([], true) }); }
+        static redirect(url, status = 302) {
+            needArgs(arguments, 1, 'Response.redirect');
+            url = usv(url);
+            const n = Math.trunc(Number(status)) & 0xFFFF, parts = web.urlParse(url, baseUrl());
+            if (parts === null) throw new TypeError(`Response.redirect: '${url}' is no URL`);
+            if (![301, 302, 303, 307, 308].includes(n)) throw new RangeError(`Response.redirect: ${status} is no redirect's status`);
+            return newResponse({ status: n, headers: newList([['location', parts.split('\n')[0]]], true) });
+        }
+        static json(data, init = undefined) {
+            needArgs(arguments, 1, 'Response.json');
+            const text = JSON.stringify(data);
+            if (text === undefined) throw new TypeError('Response.json: the value has no JSON');
+            const response = newResponse({});
+            initResponse(responseOf(response), init, [extract(text)[0], 'application/json'], 'Response.json');
+            return response;
+        }
+        get type() { return this.#record.type; }
+        get url() { return withoutHash(this.#record.url); }
+        get redirected() { return this.#record.redirected; }
+        get status() { return this.#record.status; }
+        get ok() { return this.#record.status >= 200 && this.#record.status < 300; }
+        get statusText() { return this.#record.statusText; }
+        get headers() { return this.#record.wrapper ??= wrapHeaders(this.#record.headers); }
+        clone() {
+            const record = this.#record;
+            if (isUnusable(record.body)) throw new TypeError('Response.clone: the body has been read, or is locked');
+            return newResponse({
+                ...record, headers: newList(record.headers.items, record.headers.immutable), body: cloneBody(record.body), wrapper: null,
             });
-        });
-
-        return Promise.all(promises).then(function(chunksArray) {
-            var totalLen = footer.length;
-            for (var i = 0; i < chunksArray.length; i++) {
-                var triplet = chunksArray[i];
-                totalLen += triplet[0].length + triplet[1].length + triplet[2].length;
-            }
-            var result = new Uint8Array(totalLen);
-            var offset = 0;
-            for (var i = 0; i < chunksArray.length; i++) {
-                var triplet = chunksArray[i];
-                result.set(triplet[0], offset);
-                offset += triplet[0].length;
-                result.set(triplet[1], offset);
-                offset += triplet[1].length;
-                result.set(triplet[2], offset);
-                offset += triplet[2].length;
-            }
-            result.set(footer, offset);
-            return { body: result, contentType: contentType };
-        });
+        }
+        static { addBody(Response, responseOf); }
     }
+    expose(Response);
 
-    if (typeof globalThis.FormData !== 'undefined') {
-        globalThis.FormData._serialize = serializeFormData;
-    }
+    // ---- Request -------------------------------------------------------------------
 
-    // -----------------------------------------------------------------------
-    // Wrap native fetch to support Headers, Request, FormData body
-    // -----------------------------------------------------------------------
-    var nativeFetch = globalThis.fetch;
-
-    var directFetch = function(input, init) {
-        var url, options;
-
-        if (input instanceof Request) {
-            url = input.url;
-            options = {
-                method: input.method,
-                headers: input.headers._toObject(),
-                body: input._body
-            };
-            // init overrides Request properties
-            if (init) {
-                if (init.method) options.method = init.method;
-                if (init.headers) {
-                    var h = init.headers instanceof Headers
-                        ? init.headers : new Headers(init.headers);
-                    options.headers = h._toObject();
-                }
-                if (init.body !== undefined) options.body = init.body;
-                if (init.signal) options.signal = init.signal;
-            }
-        } else {
-            url = String(input);
-            options = {};
-            if (init) {
-                options.method = init.method;
-                if (init.headers) {
-                    var h = init.headers instanceof Headers
-                        ? init.headers : new Headers(init.headers);
-                    options.headers = h._toObject();
-                } else {
-                    options.headers = {};
-                }
-                options.body = init.body;
-                if (init.signal) options.signal = init.signal;
-            }
-        }
-
-        // Handle FormData body
-        var body = options.body;
-        if (body instanceof FormData) {
-            if (!options.headers) options.headers = {};
-            return serializeFormData(body).then(function(result) {
-                options.body = result.body;
-                // Set content-type with boundary (don't override if user set it)
-                if (!options.headers['content-type'] && !options.headers['Content-Type']) {
-                    options.headers['content-type'] = result.contentType;
-                }
-                if (!options.method) options.method = 'POST';
-                return nativeFetch(url, options);
-            }).then(wrapResponse);
-        }
-
-        // Handle Blob body: the bytes go to the native fetch as bytes. Going
-        // through text() would re-encode every byte >= 0x80 as UTF-8 and
-        // corrupt a binary upload.
-        if (body instanceof Blob) {
-            if (!options.headers) options.headers = {};
-            if (!options.headers['content-type'] && !options.headers['Content-Type'] && body.type) {
-                options.headers['content-type'] = body.type;
-            }
-            return body.arrayBuffer().then(function(buffer) {
-                options.body = new Uint8Array(buffer);
-                if (!options.method) options.method = 'POST';
-                return nativeFetch(url, options);
-            }).then(wrapResponse);
-        }
-
-        // Handle ArrayBuffer / TypedArray body: handed to the native fetch as
-        // a byte view, which it reads directly.
-        if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
-            options.body = body instanceof ArrayBuffer
-                ? new Uint8Array(body)
-                : new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
-            if (!options.method) options.method = 'POST';
-        }
-
-        // Handle URLSearchParams body
-        if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
-            options.body = body.toString();
-            if (!options.headers) options.headers = {};
-            if (!options.headers['content-type'] && !options.headers['Content-Type']) {
-                options.headers['content-type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
-            }
-            if (!options.method) options.method = 'POST';
-        }
-
-        return nativeFetch(url, options).then(wrapResponse);
+    const REFERRER_POLICIES = ['', 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin',
+        'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'];
+    const ENUMS = {
+        mode: ['navigate', 'same-origin', 'no-cors', 'cors'],
+        credentials: ['omit', 'same-origin', 'include'],
+        cache: ['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'],
+        redirect: ['follow', 'error', 'manual'],
+        referrerPolicy: REFERRER_POLICIES,
+        duplex: ['half'],
+        priority: ['high', 'low', 'auto'],
     };
+    const DEFAULTS = {
+        method: 'GET', mode: 'cors', credentials: 'same-origin', cache: 'default', redirect: 'follow', referrerPolicy: '',
+        referrer: 'about:client', integrity: '', keepalive: false, body: null, wrapper: null,
+    };
+
+    function methodOf(value) {
+        const method = byteString(value, 'Request');
+        if (!TOKEN.test(method)) throw new TypeError(`Request: '${method}' is no method`);
+        const upper = method.toUpperCase();
+        if (['CONNECT', 'TRACE', 'TRACK'].includes(upper)) throw new TypeError(`Request: the method ${upper} is forbidden`);
+        return ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT'].includes(upper) ? upper : method;
+    }
+    function referrerOf(value) {
+        const referrer = usv(value);
+        if (referrer === '') return 'no-referrer';
+        const parts = web.urlParse(referrer, baseUrl());
+        if (parts === null) throw new TypeError(`Request: the referrer '${referrer}' is no URL`);
+        const url = parts.split('\n')[0];
+        return url === 'about:client' ? url : withoutHash(url);
+    }
+    // A signal of the request's own, which follows the one given.
+    const following = (signal) => (signal ? AbortSignal.any([signal]) : new AbortController().signal);
+
+    let requestOf;      // a Request's record; undefined for anything else
+
+    class Request {
+        #record;
+        static { requestOf = (value) => (typeof value === 'object' && value !== null && #record in value ? value.#record : undefined); }
+
+        constructor(input, init = undefined) {
+            if (input === INTERNAL) { this.#record = init; return; }
+            needArgs(arguments, 1, 'Request');
+            init = dictionary(init, 'Request');
+            const from = requestOf(input);
+            const record = from ? { ...from, body: null, wrapper: null } : { ...DEFAULTS, ...resolve(usv(input), 'Request') };
+            // (A host's own: the same request, of another URL.)
+            if (from && init.url !== undefined) Object.assign(record, resolve(usv(init.url), 'Request'));
+
+            const given = {};
+            for (const [name, values] of Object.entries(ENUMS)) {
+                if (init[name] === undefined) continue;
+                given[name] = `${init[name]}`;
+                if (!values.includes(given[name])) throw new TypeError(`Request: '${given[name]}' is no ${name}`);
+            }
+            const { body, headers, integrity, keepalive, method, referrer, signal, window } = init;
+            if (window !== undefined && window !== null) throw new TypeError('Request: window can only be null');
+            if (given.mode === 'navigate') throw new TypeError("Request: the mode cannot be 'navigate'");
+            if (referrer !== undefined) record.referrer = referrerOf(referrer);
+            for (const name of ['mode', 'credentials', 'cache', 'redirect', 'referrerPolicy']) if (given[name] !== undefined) record[name] = given[name];
+            if (record.cache === 'only-if-cached' && record.mode !== 'same-origin') {
+                throw new TypeError("Request: 'only-if-cached' needs the mode 'same-origin'");
+            }
+            if (integrity !== undefined) record.integrity = `${integrity}`;
+            if (keepalive !== undefined) record.keepalive = !!keepalive;
+            if (method !== undefined) record.method = methodOf(method);
+            let follow = from ? from.signal : null;
+            if (signal !== undefined) {
+                if (signal !== null && !(signal instanceof AbortSignal)) throw new TypeError('Request: signal is not an AbortSignal');
+                follow = signal;
+            }
+            record.signal = following(follow);
+            if (record.mode === 'no-cors' && !['GET', 'HEAD', 'POST'].includes(record.method)) {
+                throw new TypeError(`Request: the method ${record.method} cannot be sent with the mode 'no-cors'`);
+            }
+            record.headers = newList(from ? from.headers.items : []);
+            if (headers !== undefined) {
+                record.headers = newList();
+                fill(record.headers, headers);
+            }
+
+            const inputBody = from ? from.body : null, hasBody = body !== undefined && body !== null;
+            if ((hasBody || inputBody !== null) && (record.method === 'GET' || record.method === 'HEAD')) {
+                throw new TypeError(`Request: a ${record.method} has no body`);
+            }
+            if (hasBody) {
+                const [made, type] = extract(body);
+                if (made.stream && given.duplex === undefined) throw new TypeError("Request: a stream for a body needs duplex: 'half'");
+                record.body = made;
+                if (type !== null && !has(record.headers, 'content-type')) append(record.headers, 'content-type', type);
+            } else if (inputBody !== null) {
+                if (isUnusable(inputBody)) throw new TypeError("Request: the other request's body has been read, or is locked");
+                record.body = takeBody(inputBody);
+            }
+            this.#record = record;
+        }
+        get method() { return this.#record.method; }
+        get url() { return this.#record.url; }
+        get headers() { return this.#record.wrapper ??= wrapHeaders(this.#record.headers); }
+        get destination() { return this.#record, ''; }
+        get referrer() {
+            const { referrer } = this.#record;
+            return referrer === 'no-referrer' ? '' : referrer;
+        }
+        get referrerPolicy() { return this.#record.referrerPolicy; }
+        get mode() { return this.#record.mode; }
+        get credentials() { return this.#record.credentials; }
+        get cache() { return this.#record.cache; }
+        get redirect() { return this.#record.redirect; }
+        get integrity() { return this.#record.integrity; }
+        get keepalive() { return this.#record.keepalive; }
+        get isReloadNavigation() { return this.#record, false; }
+        get isHistoryNavigation() { return this.#record, false; }
+        get signal() { return this.#record.signal; }
+        get duplex() { return this.#record, 'half'; }
+        clone() {
+            const record = this.#record;
+            if (isUnusable(record.body)) throw new TypeError('Request.clone: the body has been read, or is locked');
+            return new Request(INTERNAL, {
+                ...record, headers: newList(record.headers.items), body: cloneBody(record.body), signal: following(record.signal), wrapper: null,
+            });
+        }
+        static { addBody(Request, requestOf); }
+    }
+    expose(Request);
+    // For a host that answers fetches: what the body was made of, and the URL
+    // as it was written (/lib/x may be a mounted folder's, which the URL does
+    // not say).
+    Object.defineProperties(Request.prototype, {
+        _body: { get() { const { body } = requestOf(this); return body && (body.source ?? body.stream); }, configurable: true },
+        _given: { get() { return requestOf(this).given; }, configurable: true },
+    });
+
+    // ---- fetch -----------------------------------------------------------------------
+
+    // What fetch_helpers.js makes of a native answer: a stream (or bytes) and
+    // the rest. `network.signal` is set below, for a body that is cut off.
+    web.fetch.answer = ({ status, statusText, url, headers, stream = null, bytes = null, network = null }) => newResponse({
+        type: 'basic', status, statusText, url, network, headers: newList(headers, true),
+        body: stream ? newBody(null, { stream }) : bytes ? newBody(null, { bytes }) : null,
+    });
+
+    const nativeFetch = globalThis.fetch;
+
+    async function answered(request, given, promise) {
+        let response;
+        try {
+            response = await promise;
+        } catch (e) {
+            throw request.signal.aborted ? request.signal.reason : e;
+        } finally {
+            if (given !== request.given) web.objectUrls.drop(given);
+        }
+        const record = responseOf(response);
+        if (!record) return response;
+        if (record.network) record.network.signal = request.signal;
+        if (record.url === given) record.url = request.url;
+        else record.redirected = withoutHash(record.url) !== withoutHash(request.url);
+        if (request.redirect === 'error' && [301, 302, 303, 307, 308].includes(record.status)) {
+            throw new TypeError(`fetch: '${request.url}' is redirected, and redirect is 'error'`);
+        }
+        return response;
+    }
+
+    function directFetch(input, init) {
+        let request;
+        try {
+            request = requestOf(new Request(input, init));
+        } catch (e) {
+            return Promise.reject(e);
+        }
+        const { signal, body } = request;
+        if (signal.aborted) {
+            if (body && body.stream && !body.stream.locked) body.stream.cancel(signal.reason).catch(() => {});
+            return Promise.reject(signal.reason);
+        }
+        let { given } = request;
+        if (isBlobUrl(request.url)) {
+            if (request.method !== 'GET') return Promise.reject(new TypeError(`fetch: a blob: URL is fetched with GET, not ${request.method}`));
+            // Revoked since the request was made: another URL of the same Blob.
+            if (request.blob && web.objectUrls.blobAt(given) !== request.blob) given = web.objectUrls.mint(request.blob);
+        }
+        const options = {
+            method: request.method, headers: wrapHeaders(request.headers)._toObject(), signal,
+            mode: request.mode, credentials: request.credentials, cache: request.cache, redirect: request.redirect,
+        };
+        if (request.referrer !== 'about:client') options.referrer = request.referrer;
+        const send = (bytes) => {
+            if (bytes) options.body = bytes;
+            return nativeFetch(given, options);
+        };
+        // (At once when the bytes are at hand: a file's path is resolved in the call.)
+        const sent = body === null ? send(null) : body.bytes && !body.stream ? send(body.bytes)
+            : consume(body).then((bytes) => (signal.aborted ? Promise.reject(signal.reason) : send(bytes)));
+        return answered(request, given, sent);
+    }
 
     // A host may answer fetches itself (a service worker's): __intercept is
     // called with the arguments and the fetch it stands in front of.
-    var outerFetch = function(input, init) {
-        var intercept = outerFetch.__intercept;
-        return typeof intercept === 'function'
-            ? intercept(input, init, directFetch) : directFetch(input, init);
-    };
-    Object.defineProperty(outerFetch, 'name', { value: 'fetch', configurable: true });
-    Object.defineProperty(outerFetch, '__intercept', { value: null, writable: true, enumerable: false });
-    Object.defineProperty(Request, '_fetch', { value: outerFetch });
-    globalThis.fetch = outerFetch;
-
-    // Wrap native response object with proper Headers instance
-    function wrapResponse(resp) {
-        if (resp instanceof Response) return resp;
-        // Native fetch returns plain objects — wrap headers
-        if (resp.headers && !(resp.headers instanceof Headers)) {
-            var h = new Headers();
-            if (typeof resp.headers.forEach === 'function') {
-                resp.headers.forEach(function(v, k) { h.append(k, v); });
-            }
-            resp.headers = h;
-        }
-        if (typeof Response !== 'undefined' && Object.getPrototypeOf(resp) === Object.prototype) {
-            Object.setPrototypeOf(resp, Response.prototype);
-        }
-        return resp;
-    }
+    const fetch = {
+        fetch(input, init = undefined) {
+            if (arguments.length === 0) return Promise.reject(new TypeError('fetch: 1 argument needed, and 0 given'));
+            const intercept = fetch.__intercept;
+            return typeof intercept === 'function' ? intercept(input, init, directFetch) : directFetch(input, init);
+        },
+    }.fetch;
+    Object.defineProperty(fetch, '__intercept', { value: null, writable: true, enumerable: false });
+    Object.defineProperty(Request, '_fetch', { value: fetch });
+    globalThis.fetch = fetch;
 })();

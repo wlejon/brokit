@@ -46,8 +46,8 @@ openReq.onsuccess = function(event) {
     var db = event.target.result;
     assertEqual(db.name, 'test_brokit_idb', 'db name on success');
     assertEqual(db.version, 1, 'db version on success');
-    assert(db.objectStoreNames.indexOf('users') !== -1, 'users store exists');
-    assert(db.objectStoreNames.indexOf('settings') !== -1, 'settings store exists');
+    assert(db.objectStoreNames.contains('users'), 'users store exists');
+    assertEqual(Array.from(db.objectStoreNames).join(), 'settings,users', 'the names are sorted');
     assertEqual(db.objectStoreNames.contains('settings'), true, 'contains on a reopened database');
     assertEqual(Object.keys(db.objectStoreNames).indexOf('contains'), -1, 'contains is not enumerable');
 
@@ -222,7 +222,7 @@ function testVersionUpgrade(db) {
         assert(upgrade2Called, 'version upgrade triggered');
         var db3 = event.target.result;
         assertEqual(db3.version, 2, 'upgraded version');
-        assert(db3.objectStoreNames.indexOf('logs') !== -1, 'new store exists');
+        assert(db3.objectStoreNames.contains('logs'), 'new store exists');
 
         testDeleteObjectStore(db3);
     };
@@ -238,7 +238,7 @@ function testDeleteObjectStore(db) {
     };
     openReq.onsuccess = function(event) {
         var db4 = event.target.result;
-        assert(db4.objectStoreNames.indexOf('logs') === -1, 'deleted store gone');
+        assert(!db4.objectStoreNames.contains('logs'), 'deleted store gone');
         db4.close();
 
         testDeleteDatabase();
@@ -259,10 +259,13 @@ function testDeleteDatabase() {
             event.target.result.close();
             // Final cleanup
             indexedDB.deleteDatabase('test_brokit_idb');
-            assert(true, 'full lifecycle complete');
+            lifecycleDone = true;
         };
     };
 }
+
+var lifecycleDone = false;
+globalThis.__test_onDone = function() { assert(lifecycleDone, 'the whole lifecycle ran'); };
 
 // ── Transaction oncomplete ───────────────────────────────────────────────
 var txDb = indexedDB.open('test_brokit_tx', 1);

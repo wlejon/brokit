@@ -128,9 +128,9 @@ function expectThrows(fn, label) {
     expectThrows(function() { db.exec('SELECT * FROM nonexistent_table'); }, 'sqlite bad SQL');
     db.close();
 
-    // IndexedDB rejects empty or NUL-containing store names
-    expectThrows(function() { __brokit_idb_create_store('hdb', ''); }, 'idb empty store');
-    expectThrows(function() { __brokit_idb_create_store('hdb', 'bad\0name'); }, 'idb nul store');
+    expectThrows(function() { indexedDB.open('hdb', 0); }, 'idb version 0');
+    expectThrows(function() { indexedDB.open('hdb', NaN); }, 'idb version NaN');
+    expectThrows(function() { indexedDB.cmp({}, 1); }, 'idb an object is no key');
 }
 
 // ── 6. Path & URL & EventTarget edge cases ───────────────────────────────

@@ -3,6 +3,7 @@
 #include "api/arg_reader.h"
 #include "api/signals.h"
 
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -31,6 +32,7 @@
 #include <pwd.h>
 #include <sys/socket.h>
 #include <sys/utsname.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #include <fstream>
 #include <map>
@@ -665,7 +667,85 @@ Value makeConstants() {
     for (const SignalName& s : signalNames()) signals.set(s.name, ev::fromDouble(double(s.number)));
     ObjectBuilder constants;
     constants.set("signals", signals.get());
+
+#define E(name) {#name, name}
+    static constexpr struct { const char* name; int number; } kErrors[] = {
+        E(E2BIG), E(EACCES), E(EADDRINUSE), E(EADDRNOTAVAIL), E(EAFNOSUPPORT), E(EAGAIN), E(EALREADY), E(EBADF),
+        E(EBADMSG), E(EBUSY), E(ECANCELED), E(ECHILD), E(ECONNABORTED), E(ECONNREFUSED), E(ECONNRESET), E(EDEADLK),
+        E(EDESTADDRREQ), E(EDOM), E(EEXIST), E(EFAULT), E(EFBIG), E(EHOSTUNREACH), E(EIDRM), E(EILSEQ),
+        E(EINPROGRESS), E(EINTR), E(EINVAL), E(EIO), E(EISCONN), E(EISDIR), E(ELOOP), E(EMFILE), E(EMLINK),
+        E(EMSGSIZE), E(ENAMETOOLONG), E(ENETDOWN), E(ENETRESET), E(ENETUNREACH), E(ENFILE), E(ENOBUFS), E(ENODEV),
+        E(ENOENT), E(ENOEXEC), E(ENOLCK), E(ENOMEM), E(ENOMSG), E(ENOPROTOOPT), E(ENOSPC), E(ENOSYS), E(ENOTCONN),
+        E(ENOTDIR), E(ENOTEMPTY), E(ENOTSOCK), E(ENOTSUP), E(ENOTTY), E(ENXIO), E(EOPNOTSUPP), E(EOVERFLOW),
+        E(EPERM), E(EPIPE), E(EPROTO), E(EPROTONOSUPPORT), E(EPROTOTYPE), E(ERANGE), E(EROFS), E(ESPIPE), E(ESRCH),
+        E(ETIMEDOUT), E(ETXTBSY), E(EWOULDBLOCK), E(EXDEV),
+    };
+#undef E
+    ObjectBuilder errors;
+    for (const auto& e : kErrors) errors.set(e.name, ev::fromDouble(double(e.number)));
+    constants.set("errno", errors.get());
+
+    ObjectBuilder priority;
+    priority.set("PRIORITY_LOW", ev::fromDouble(19));
+    priority.set("PRIORITY_BELOW_NORMAL", ev::fromDouble(10));
+    priority.set("PRIORITY_NORMAL", ev::fromDouble(0));
+    priority.set("PRIORITY_ABOVE_NORMAL", ev::fromDouble(-7));
+    priority.set("PRIORITY_HIGH", ev::fromDouble(-14));
+    priority.set("PRIORITY_HIGHEST", ev::fromDouble(-20));
+    constants.set("priority", priority.get());
     return constants.get();
+}
+
+bool isThisProcess(double pid) {
+#ifdef _WIN32
+    return pid == 0 || pid == double(GetCurrentProcessId());
+#else
+    return pid == 0 || pid == double(getpid());
+#endif
+}
+
+// getPriority(pid = 0), of this process.
+Value js_os_getPriority(Value, std::span<const Value> a) {
+    if (!isThisProcess(a.empty() || !ev::isNumber(a[0]) ? 0 : numAt(a, 0)))
+        return ev::throwError("os.getPriority: only this process's priority can be read");
+#ifdef _WIN32
+    switch (GetPriorityClass(GetCurrentProcess())) {
+        case IDLE_PRIORITY_CLASS: return ev::fromDouble(19);
+        case BELOW_NORMAL_PRIORITY_CLASS: return ev::fromDouble(10);
+        case ABOVE_NORMAL_PRIORITY_CLASS: return ev::fromDouble(-7);
+        case HIGH_PRIORITY_CLASS: return ev::fromDouble(-14);
+        case REALTIME_PRIORITY_CLASS: return ev::fromDouble(-20);
+        default: return ev::fromDouble(0);
+    }
+#else
+    return ev::fromDouble(double(getpriority(PRIO_PROCESS, 0)));
+#endif
+}
+
+// setPriority(pid = 0, priority), of this process.
+Value js_os_setPriority(Value, std::span<const Value> a) {
+    const bool named = a.size() > 1 && !ev::isUndefined(a[1]);
+    const size_t at = named ? 1 : 0;
+    if (a.size() <= at || !ev::isNumber(a[at]))
+        return ev::throwTypeError("The \"priority\" argument must be of type number");
+    const double wanted = numAt(a, at);
+    if (!(wanted >= -20 && wanted <= 19))
+        return ev::throwRangeError("The value of \"priority\" is out of range. It must be >= -20 && <= 19");
+    if (named && !isThisProcess(numAt(a, 0)))
+        return ev::throwError("os.setPriority: only this process's priority can be set");
+#ifdef _WIN32
+    const DWORD kind = wanted < -14 ? REALTIME_PRIORITY_CLASS
+                     : wanted < -7  ? HIGH_PRIORITY_CLASS
+                     : wanted < 0   ? ABOVE_NORMAL_PRIORITY_CLASS
+                     : wanted < 10  ? NORMAL_PRIORITY_CLASS
+                     : wanted < 19  ? BELOW_NORMAL_PRIORITY_CLASS
+                                    : IDLE_PRIORITY_CLASS;
+    const bool ok = SetPriorityClass(GetCurrentProcess(), kind) != 0;
+#else
+    const bool ok = setpriority(PRIO_PROCESS, 0, int(wanted)) == 0;
+#endif
+    if (!ok) return ev::throwError("os.setPriority: the system refused it");
+    return ev::undefined();
 }
 
 } // namespace
@@ -691,6 +771,8 @@ void installOS() {
     os.def("version", 0, js_os_version);
     os.def("machine", 0, js_os_machine);
     os.def("endianness", 0, [](Value, std::span<const Value>) -> Value { return ev::fromUtf8("LE"); });
+    os.def("getPriority", 1, js_os_getPriority);
+    os.def("setPriority", 2, js_os_setPriority);
     {
         ev::Persistent constants(makeConstants());
         os.set("constants", constants.get());

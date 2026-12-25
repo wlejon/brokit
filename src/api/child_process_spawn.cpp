@@ -561,11 +561,14 @@ bronze::Value js_childPoll(bronze::Value, std::span<const bronze::Value> a)
     return exitInfo(exitCode, sig, revokedCopy);
 }
 
-// __brokit_cp_childRead(id)
+// __brokit_cp_childRead(id, which?): what stdout (1) and stderr (2) have; both
+// unless `which` says. One not asked for keeps its bytes, and the child waits
+// when they are many.
 bronze::Value js_childRead(bronze::Value, std::span<const bronze::Value> a)
 {
     if (a.empty()) return ev::throwTypeError("childRead: id required");
     int id = i32At(a, 0);
+    const int which = a.size() > 1 && ev::isNumber(a[1]) ? i32At(a, 1) : 3;
 
     std::shared_ptr<ChildHandle> h;
     {
@@ -581,7 +584,11 @@ bronze::Value js_childRead(bronze::Value, std::span<const bronze::Value> a)
     // Each chunk is stored on the rooted result the moment it is made: a raw
     // Value held while the next one allocates would go stale.
     ObjectBuilder obj;
-    auto take = [&](PipeBuf& buf, std::string_view key, bool& eofOut) {
+    auto take = [&](PipeBuf& buf, std::string_view key, bool& eofOut, bool wanted) {
+        if (!wanted) {
+            obj.set(key, ev::null());
+            return;
+        }
         std::vector<uint8_t> drained;
         {
             std::lock_guard<std::mutex> lock(buf.m);
@@ -595,8 +602,8 @@ bronze::Value js_childRead(bronze::Value, std::span<const bronze::Value> a)
     };
 
     bool outEof = false, errEof = false;
-    take(h->out, "stdout", outEof);
-    take(h->err, "stderr", errEof);
+    take(h->out, "stdout", outEof, (which & 1) != 0);
+    take(h->err, "stderr", errEof, (which & 2) != 0);
 
     obj.set("stdoutEof", ev::fromBool(outEof));
     obj.set("stderrEof", ev::fromBool(errEof));

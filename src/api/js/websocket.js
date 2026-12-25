@@ -28,7 +28,7 @@
 
         this.url = urlStr;
         this.readyState = CONNECTING;
-        this.extensions = '';
+        this.extensions = '';   // both of what the server agreed to, once it is open
         this.protocol = '';
         this.binaryType = 'blob'; // 'blob' or 'arraybuffer'
 
@@ -48,15 +48,16 @@
                 protoStr = protocols.join(', ');
             }
         }
-        this.protocol = protoStr;
 
         // Initiate native connection
         var self = this;
         var connResult = globalThis.__brokit_ws_connect(urlStr, protoStr);
         this._id = connResult.id;
 
-        connResult.promise.then(function() {
+        connResult.promise.then(function(agreed) {
             if (self.readyState === CONNECTING) {
+                self.extensions = agreed.extensions;
+                self.protocol = agreed.protocol;
                 self.readyState = OPEN;
                 var event = { type: 'open' };
                 if (self._onopen) hand(self._onopen, self, event);

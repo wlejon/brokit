@@ -47,7 +47,7 @@
         assert(idx instanceof IDBIndex, 'createIndex returns IDBIndex');
         assertEqual(idx.name, 'by_age', 'index name');
         assertEqual(idx.keyPath, 'age', 'index keyPath');
-        assert(store.indexNames.indexOf('by_age') !== -1, 'indexNames includes by_age');
+        assert(store.indexNames.contains('by_age'), 'indexNames includes by_age');
     };
 
     openReq.onsuccess = function(e) {
@@ -58,9 +58,9 @@
     function testIndexOperations(db) {
         var tx = db.transaction(['people'], 'readwrite');
         var store = tx.objectStore('people');
-        store.put({ id: 'p1', name: 'Alice', age: 25 }, 'p1');
-        store.put({ id: 'p2', name: 'Bob', age: 30 }, 'p2');
-        store.put({ id: 'p3', name: 'Charlie', age: 25 }, 'p3');
+        store.put({ id: 'p1', name: 'Alice', age: 25 });
+        store.put({ id: 'p2', name: 'Bob', age: 30 });
+        store.put({ id: 'p3', name: 'Charlie', age: 25 });
 
         tx.oncomplete = function() {
             var txRead = db.transaction(['people'], 'readonly');
@@ -113,31 +113,22 @@
     function testExplicitAbortRollback(db) {
         var tx = db.transaction(['people'], 'readwrite');
         var store = tx.objectStore('people');
-        store.put({ id: 'p4', name: 'Dave', age: 40 }, 'p4');
+        store.put({ id: 'p4', name: 'Dave', age: 40 }).onsuccess = function() { tx.abort(); };
 
-        var abortFired = false;
-        var completeFired = false;
-        tx.onabort = function() { abortFired = true; };
-        tx.oncomplete = function() { completeFired = true; };
-
-        tx.abort();
-
-        queueMicrotask(function() {
-            queueMicrotask(function() {
-                assert(abortFired, 'tx.onabort fired after abort()');
-                assert(!completeFired, 'tx.oncomplete did not fire after abort()');
-
-                // Verify p4 was rolled back and does not exist in store
-                var txCheck = db.transaction(['people'], 'readonly');
-                var sCheck = txCheck.objectStore('people');
-                var checkReq = sCheck.get('p4');
-                checkReq.onsuccess = function() {
-                    assertEqual(checkReq.result, undefined, 'p4 rolled back after tx.abort()');
-                    testErrorRollback(db);
-                };
-            });
-        });
+        tx.oncomplete = function() { assert(false, 'tx.oncomplete after abort()'); };
+        tx.onabort = function() {
+            assertEqual(tx.error, null, 'abort() leaves no error');
+            var txCheck = db.transaction(['people'], 'readonly');
+            var checkReq = txCheck.objectStore('people').get('p4');
+            checkReq.onsuccess = function() {
+                assertEqual(checkReq.result, undefined, 'p4 rolled back after tx.abort()');
+                testErrorRollback(db);
+            };
+        };
     }
+
+    var finished = false;
+    globalThis.__test_onDone = function() { assert(finished, 'every step ran'); };
 
     // ── 4. Request Error Rollback (ConstraintError on duplicate key) ──────────
     function testErrorRollback(db) {
@@ -145,51 +136,43 @@
         var store = tx.objectStore('people');
 
         // Put a new item
-        store.put({ id: 'p5', name: 'Eve', age: 50 }, 'p5');
+        store.put({ id: 'p5', name: 'Eve', age: 50 });
 
         // Modify an existing item
-        store.put({ id: 'p1', name: 'Alice Modified', age: 99 }, 'p1');
+        store.put({ id: 'p1', name: 'Alice Modified', age: 99 });
 
         // Trigger error: add() with existing key 'p2'
-        var badAdd = store.add({ id: 'p2_dup', name: 'Duplicate', age: 100 }, 'p2');
-        var reqErrorFired = false;
-        var txErrorFired = false;
-        var txAbortFired = false;
-        var txCompleteFired = false;
-
-        badAdd.onerror = function(e) {
-            reqErrorFired = true;
+        var badAdd = store.add({ id: 'p2', name: 'Duplicate', age: 100 });
+        var path = [];
+        badAdd.onerror = function() {
+            path.push('request');
             assertEqual(badAdd.error.name, 'ConstraintError', 'badAdd error is ConstraintError');
         };
+        tx.onerror = function(e) {
+            path.push('transaction');
+            assert(e.target === badAdd && e.currentTarget === tx, 'the error bubbles from its request');
+        };
+        db.onerror = function() { path.push('database'); };
+        tx.oncomplete = function() { assert(false, 'tx.oncomplete after an error'); };
+        tx.onabort = function() {
+            db.onerror = null;
+            assertEqual(path, ['request', 'transaction', 'database'], 'the way of the error');
+            assertEqual(tx.error.name, 'ConstraintError', 'the transaction has the error');
 
-        tx.onerror = function() { txErrorFired = true; };
-        tx.onabort = function() { txAbortFired = true; };
-        tx.oncomplete = function() { txCompleteFired = true; };
-
-        queueMicrotask(function() {
-            queueMicrotask(function() {
-                queueMicrotask(function() {
-                    assert(reqErrorFired, 'badAdd request onerror fired');
-                    assert(txErrorFired, 'transaction onerror fired');
-                    assert(txAbortFired, 'transaction onabort fired');
-                    assert(!txCompleteFired, 'transaction oncomplete did not fire on error');
-
-                    // Check that both p5 (inserted) and p1 (modified) were rolled back!
-                    var txVerify = db.transaction(['people'], 'readonly');
-                    var sVerify = txVerify.objectStore('people');
-
-                    var getP5 = sVerify.get('p5');
-                    getP5.onsuccess = function() {
-                        assertEqual(getP5.result, undefined, 'p5 was rolled back (not present)');
-
-                        var getP1 = sVerify.get('p1');
-                        getP1.onsuccess = function() {
-                            assertEqual(getP1.result.name, 'Alice', 'p1 modification was rolled back to Alice');
-                            assertEqual(getP1.result.age, 25, 'p1 age was rolled back to 25');
-                        };
-                    };
-                });
-            });
-        });
+            // Both p5 (inserted) and p1 (modified) were rolled back
+            var sVerify = db.transaction(['people'], 'readonly').objectStore('people');
+            var getP5 = sVerify.get('p5');
+            getP5.onsuccess = function() {
+                assertEqual(getP5.result, undefined, 'p5 was rolled back (not present)');
+                var getP1 = sVerify.get('p1');
+                getP1.onsuccess = function() {
+                    assertEqual(getP1.result.name, 'Alice', 'p1 modification was rolled back to Alice');
+                    assertEqual(getP1.result.age, 25, 'p1 age was rolled back to 25');
+                    db.close();
+                    indexedDB.deleteDatabase(dbName);
+                    finished = true;
+                };
+            };
+        };
     }
 })();

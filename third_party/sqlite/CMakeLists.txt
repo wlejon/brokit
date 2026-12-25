@@ -7,6 +7,7 @@ target_compile_definitions(sqlite3 PRIVATE
     SQLITE_OMIT_LOAD_EXTENSION # No dynamic extension loading
     SQLITE_OMIT_TCL_VARIABLE   # No Tcl
     SQLITE_DQS=0               # Strict double-quote semantics
+    SQLITE_ENABLE_FTS5         # Full-text search
 )
 
 # Suppress warnings in third-party code

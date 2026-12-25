@@ -119,8 +119,23 @@
     // Patches the existing __brokit_fs object (created by fs.js, which runs
     // before this file) to expose `fs.watch`.
 
+    // once, emit, listenerCount and the like, beside the four above.
+    FSWatcher.prototype.once = function (event, fn) {
+        var self = this;
+        return this.on(event, function g(a, b) { self.off(event, g); fn.call(self, a, b); });
+    };
+    FSWatcher.prototype.listeners = function (event) { return (this._listeners[event] || []).slice(); };
+    FSWatcher.prototype.listenerCount = function (event) { return (this._listeners[event] || []).length; };
+    FSWatcher.prototype.emit = function (event, a, b) {
+        var heard = this.listenerCount(event) > 0;
+        this._emit(event, a, b);
+        return heard;
+    };
+    FSWatcher.prototype.ref = FSWatcher.prototype.unref = function () { return this; };
+
     function watch(path, options, listener) {
         if (typeof options === 'function') { listener = options; options = null; }
+        if (typeof path !== 'string') path = globalThis.__brokit_fs.__toPath(path);
         var w = new FSWatcher(path, options || {});
         if (typeof listener === 'function') w.on('change', listener);
         return w;

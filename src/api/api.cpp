@@ -2,6 +2,7 @@
 #include "api/access_policy.h"
 #include "api/child_process_internal.h"
 #include "api/fs_async.h"
+#include "api/node_natives.h"
 #include "runtime/runtime.h"
 
 #include <filesystem>
@@ -92,7 +93,7 @@ static bronze::Value load_file_module(const std::string& spec)
         if (fs::is_regular_file(tsCand, ec)) found = tsCand;
     }
     if (found.empty()) {
-        return ev::throwError("Cannot find module '" + spec + "'");
+        return throwAccessError("Cannot find module '" + spec + "'", "MODULE_NOT_FOUND");
     }
     found = fs::weakly_canonical(found, ec);
     const std::string file = found.string();
@@ -242,7 +243,7 @@ static bronze::Value js_require(bronze::Value, std::span<const bronze::Value> ar
         return ev::throwError("Module '" + mod + "' is not installed");
     }
 
-    return ev::throwError("Cannot find module '" + mod + "'");
+    return throwAccessError("Cannot find module '" + mod + "'", "MODULE_NOT_FOUND");
 }
 
 void installModuleRegistry()
@@ -270,6 +271,7 @@ void installRequire()
 {
     ev::registerFunction("require", js_require);
     ev::registerFunction("__brokit_require_in", js_require_in);
+    installNodeModules();
 }
 
 // ---------------------------------------------------------------------------
@@ -321,6 +323,7 @@ void installAll()
     installEvents();
     installUtil();
     installBuffer();
+    installZlib();
 
     // Raw sockets + WebSocket server. net.js/dgram.js extend EventEmitter and
     // prefer Buffer for delivered chunks, so these follow the Node-compat
@@ -337,6 +340,7 @@ void installAll()
 
     // require() must come last — after all modules are installed
     installRequire();
+    enableAsyncContext();
 }
 
 // ---------------------------------------------------------------------------
@@ -358,13 +362,15 @@ void resetPageState()
     cleanupHttp();
     cleanupSqlite();           // databases opened by the page, closed so their locks go
     resetDownloads();          // transfers cancelled; their .part files stay for a resume
+    resetAsyncContext();       // AsyncLocalStorage stores
+    resetDns();
 
     // Then the JS facades, which outlive the page with the realm: each lets
     // go of the old page's wrappers (and with them its listeners), so neither
     // a later tick nor the new page's own calls reach them. None runs page code.
     static const char* const kResets[] = {
         "__brokit_fs_watch_reset", "__brokit_ws_reset", "__brokit_net_reset",
-        "__brokit_cp_reset", "__brokit_process_reset",
+        "__brokit_cp_reset", "__brokit_process_reset", "__brokit_idb_reset", "__brokit_http_reset",
     };
     for (const char* name : kResets) {
         ev::Persistent fn{ev::getGlobal(name)};

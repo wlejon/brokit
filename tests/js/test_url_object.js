@@ -54,14 +54,34 @@ fetch(rtUrl).then(function (r) {
     assert(b instanceof Blob, 'blob: fetch .blob() is a Blob');
     assertEqual(b.type, 'application/x-round-trip', 'blob: fetch .blob() keeps the type');
     assertEqual(b.size, 4, 'blob: fetch .blob() size');
-    URL.revokeObjectURL(rtUrl);
-    return fetch(rtUrl).then(function (r) {
-        assertEqual(r.status, 404, 'revoked blob: fetch status 404');
-        assert(!r.ok, 'revoked blob: fetch not ok');
+    return fetch(rtUrl + '#part').then(function (r) { return r.blob(); });
+}).then(function (b) {
+    assertEqual(b.size, 4, 'blob: fetch with a fragment');
+    return fetch(rtUrl, { method: 'HEAD' }).then(function () {
+        assert(false, 'blob: fetch with HEAD is refused');
+    }, function (e) {
+        assert(e instanceof TypeError, 'blob: fetch with HEAD: ' + e);
     });
-}, function (e) {
+}).then(function () {
+    var made = new Request(rtUrl);
+    URL.revokeObjectURL(rtUrl);
+    return fetch(made).then(function (r) {
+        assertEqual(r.url, rtUrl, 'a request made before the revoking has its URL');
+        return r.blob();
+    });
+}).then(function (b) {
+    assertEqual(b.size, 4, 'and its Blob');
+    return fetch(rtUrl).then(function () {
+        assert(false, 'a revoked blob: URL is fetched');
+    }, function (e) {
+        assert(e instanceof TypeError, 'revoked blob: fetch: ' + e);
+    });
+}).catch(function (e) {
     assert(false, 'blob: fetch failed: ' + (e && e.message));
 });
+var refusedUrl = null;
+try { URL.createObjectURL({}); } catch (e) { refusedUrl = e; }
+assert(refusedUrl instanceof TypeError, 'createObjectURL of what is no Blob');
 
 // A blob with no type gets no content-type header.
 var untypedUrl = URL.createObjectURL(new Blob(['plain']));

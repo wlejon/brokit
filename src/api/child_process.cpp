@@ -408,10 +408,20 @@ static ExecResult runCommand(const std::string& command, const std::string& cwd,
         cargv.push_back(nullptr);
     }
 
+    // Where the child writes why its exec failed; a good exec closes it.
+    int failPipe[2] = {-1, -1};
+    if (makeCloexecPipe(failPipe) != 0) {
+        closeAllPipes();
+        result.error = "Failed to create pipes";
+        return result;
+    }
+
     const pid_t parent = getpid();
     pid_t pid = fork();
     if (pid < 0) {
         closeAllPipes();
+        close(failPipe[0]);
+        close(failPipe[1]);
         result.error = "Failed to fork";
         return result;
     }
@@ -444,6 +454,8 @@ static ExecResult runCommand(const std::string& command, const std::string& cwd,
 
         if (!cargv.empty()) {
             execvp(cargv[0], cargv.data());   // PATH search, no shell
+            const int why = errno;
+            [[maybe_unused]] const ssize_t told = write(failPipe[1], &why, sizeof(why));
             _exit(127);
         }
 
@@ -455,6 +467,23 @@ static ExecResult runCommand(const std::string& command, const std::string& cwd,
     close(stdoutPipe[1]);
     close(stderrPipe[1]);
     close(stdinPipe[0]);
+
+    close(failPipe[1]);
+    int why = 0;
+    ssize_t heard;
+    do heard = read(failPipe[0], &why, sizeof(why)); while (heard < 0 && errno == EINTR);
+    close(failPipe[0]);
+    if (heard == static_cast<ssize_t>(sizeof(why)) && why != 0) {
+        close(stdoutPipe[0]);
+        close(stderrPipe[0]);
+        close(stdinPipe[1]);
+        int ended = 0;
+        waitpid(pid, &ended, 0);
+        result.error = why == ENOENT ? std::string("Failed to create process")
+                                     : std::string("Failed to create process: ") + strerror(why);
+        result.exitCode = -1;
+        return result;
+    }
 
     // Write input
     if (!input.empty()) {
@@ -579,7 +608,12 @@ ExecOptions parseOptions(std::span<const bronze::Value> a, size_t optIdx)
     if (ev::isDouble(mbV)) opts.maxBuffer = saturateI32(ev::toDouble(mbV));
 
     bronze::Value inV = ev::getProperty(val, "input");
-    if (ev::isString(inV)) opts.input = ev::toUtf8(inV);
+    if (ev::isString(inV)) {
+        opts.input = ev::toUtf8(inV);
+    } else if (ev::isObject(inV)) {
+        if (auto bytes = ev::typedArrayInfo(inV); bytes && bytes.data)
+            opts.input.assign(reinterpret_cast<const char*>(bytes.data), bytes.byteLength);
+    }
 
     ev::Persistent envV{ev::getProperty(val, "env")};
     if (ev::isObject(envV.get())) {

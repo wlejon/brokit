@@ -63,36 +63,16 @@ fetch('https://httpbin.org/response-headers?X-Test=hello')
         assert(true, 'headers test skipped (network): ' + err.message);
     });
 
-// Options validation
-var threwInvalidMode = false;
-try {
-    fetch('http://localhost/test', { mode: 'invalid_mode' });
-} catch (e) {
-    threwInvalidMode = true;
-}
-assert(threwInvalidMode, 'fetch rejects invalid mode');
-
-var threwInvalidCredentials = false;
-try {
-    fetch('http://localhost/test', { credentials: 'invalid_creds' });
-} catch (e) {
-    threwInvalidCredentials = true;
-}
-assert(threwInvalidCredentials, 'fetch rejects invalid credentials');
-
-var threwInvalidCache = false;
-try {
-    fetch('http://localhost/test', { cache: 'invalid_cache' });
-} catch (e) {
-    threwInvalidCache = true;
-}
-assert(threwInvalidCache, 'fetch rejects invalid cache');
-
-var threwInvalidRedirect = false;
-try {
-    fetch('http://localhost/test', { redirect: 'invalid_redirect' });
-} catch (e) {
-    threwInvalidRedirect = true;
-}
-assert(threwInvalidRedirect, 'fetch rejects invalid redirect');
+// Options validation: a bad one rejects the promise, and nothing is sent (a
+// refused connection would be a TypeError too, so the message is looked at)
+var badOptions = { mode: 'invalid_mode', credentials: 'invalid_creds', cache: 'invalid_cache', redirect: 'invalid_redirect' };
+Object.keys(badOptions).forEach(function(name) {
+    var init = {};
+    init[name] = badOptions[name];
+    fetch('http://localhost/test', init).then(function() {
+        assert(false, 'fetch took an invalid ' + name);
+    }, function(e) {
+        assert(e instanceof TypeError && e.message.indexOf(badOptions[name]) >= 0, 'fetch rejects invalid ' + name + ': ' + e);
+    });
+});
 

@@ -1,5 +1,7 @@
 #include "api/net_internal.h"
+#include "api/websocket_frames.h"
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -32,18 +34,22 @@ struct WSConnection {
     };
     std::vector<Message> inbox;
 
-    // Partial frame accumulator
-    std::vector<uint8_t> partialData;
-    bool partialBinary = false;
+    // The framing is ours: curl's refuses the frames of an extension, so it
+    // does the handshake and then carries bytes.
+    WebSocketFrames frames;
+    std::string extensions, protocol;   // what the server agreed to
 
-    // Messages not yet taken by the socket, in the order they were sent. The
-    // first may be partly gone: curl wants the rest of it before any other.
+    // Frames not yet taken by the socket, in the order they were sent. The
+    // first may be partly gone.
     struct Outgoing {
         std::vector<uint8_t> data;
         size_t sent = 0;
-        unsigned int flags = 0;
+        size_t content = 0;   // the size of the message in it; 0 for a control frame
     };
     std::deque<Outgoing> outbox;
+    // Bytes of messages the socket took from send() since the last tick:
+    // bufferedAmount goes down between turns of the event loop, not within one.
+    size_t takenThisTurn = 0;
     // The last tick stopped reading at its budget, with more to be had.
     bool moreToRead = false;
 
@@ -186,8 +192,10 @@ static bronze::Value js_ws_connect(bronze::Value, std::span<const bronze::Value>
         // Set WebSocket sub-protocols via headers
         std::string header = "Sec-WebSocket-Protocol: " + protocols;
         conn->headers = curl_slist_append(conn->headers, header.c_str());
-        curl_easy_setopt(conn->easy, CURLOPT_HTTPHEADER, conn->headers);
     }
+    conn->headers = curl_slist_append(
+        conn->headers, (std::string("Sec-WebSocket-Extensions: ") + WebSocketFrames::kOffer).c_str());
+    curl_easy_setopt(conn->easy, CURLOPT_HTTPHEADER, conn->headers);
 
     // Create promise for connection result
     conn->promise.set(ev::createPromise());
@@ -217,8 +225,8 @@ static bool ws_flush(WSConnection* conn)
     while (!conn->outbox.empty()) {
         WSConnection::Outgoing& out = conn->outbox.front();
         size_t sent = 0;
-        const CURLcode rc = curl_ws_send(conn->easy, out.data.data() + out.sent,
-                                         out.data.size() - out.sent, &sent, 0, out.flags);
+        const CURLcode rc = curl_easy_send(conn->easy, out.data.data() + out.sent,
+                                           out.data.size() - out.sent, &sent);
         out.sent += sent;
         if (rc == CURLE_AGAIN) return true;
         if (rc != CURLE_OK) {
@@ -227,7 +235,7 @@ static bool ws_flush(WSConnection* conn)
                 conn->state = 3;
                 if (conn->closeCode == 0) conn->closeCode = 1006;
                 if (conn->errorMsg.empty())
-                    conn->errorMsg = std::string("curl_ws_send: ") + curl_easy_strerror(rc);
+                    conn->errorMsg = std::string("WebSocket send: ") + curl_easy_strerror(rc);
             }
             return false;
         }
@@ -240,10 +248,73 @@ static bool ws_flush(WSConnection* conn)
     return true;
 }
 
-static bool ws_send(WSConnection* conn, std::vector<uint8_t> data, unsigned int flags)
+static bool ws_send(WSConnection* conn, std::span<const uint8_t> data, WebSocketFrames::Opcode opcode)
 {
-    conn->outbox.push_back({std::move(data), 0, flags});
+    const bool message = opcode == WebSocketFrames::kText || opcode == WebSocketFrames::kBinary;
+    conn->outbox.push_back({conn->frames.frame(opcode, data), 0, message ? data.size() : 0});
     return ws_flush(conn);
+}
+
+// The payload of a close frame.
+static std::vector<uint8_t> closePayload(int code, std::string_view reason)
+{
+    // (A control frame holds 125 bytes; the cut is not within a character.)
+    if (reason.size() > 123) {
+        size_t n = 123;
+        while (n && (static_cast<uint8_t>(reason[n]) & 0xC0) == 0x80) --n;
+        reason = reason.substr(0, n);
+    }
+    std::vector<uint8_t> payload{static_cast<uint8_t>((code >> 8) & 0xFF), static_cast<uint8_t>(code & 0xFF)};
+    payload.insert(payload.end(), reason.begin(), reason.end());
+    return payload;
+}
+
+// The value of a header of the server's answer to the handshake.
+static std::string answerHeader(CURL* easy, const char* name)
+{
+    struct curl_header* h = nullptr;
+    if (curl_easy_header(easy, name, 0, CURLH_HEADER | CURLH_1XX, -1, &h) != CURLHE_OK || !h) return {};
+    return h->value;
+}
+
+// What the server sent, taken apart. False once the connection is over.
+static bool ws_receive(WSConnection* conn, std::span<const uint8_t> bytes)
+{
+    std::vector<WebSocketFrames::Received> frames;
+    int code = 0;
+    std::string why;
+    const bool good = conn->frames.feed(bytes, frames, code, why);
+    for (WebSocketFrames::Received& f : frames) {
+        switch (f.opcode) {
+        case WebSocketFrames::kClose:
+            // An answer to ours, or one to answer.
+            if (conn->state == 1 &&
+                !ws_send(conn, std::span<const uint8_t>(f.data).first(std::min<size_t>(f.data.size(), 2)), WebSocketFrames::kClose)) {
+                conn->errorMsg.clear();   // (the server did not wait for it: closed all the same)
+            }
+            if (f.data.size() >= 2) {
+                conn->closeCode = (f.data[0] << 8) | f.data[1];
+                if (f.data.size() > 2) conn->closeReason.assign(f.data.begin() + 2, f.data.end());
+            } else {
+                conn->closeCode = 1005;
+            }
+            conn->state = 3;
+            return false;
+        case WebSocketFrames::kPing:
+            if (conn->state == 1 && !ws_send(conn, f.data, WebSocketFrames::kPong)) return false;
+            break;
+        case WebSocketFrames::kPong:
+            break;
+        default:
+            conn->inbox.push_back({std::move(f.data), f.opcode == WebSocketFrames::kBinary});
+        }
+    }
+    if (good) return true;
+    if (conn->state == 1) ws_send(conn, closePayload(code, why), WebSocketFrames::kClose);
+    conn->state = 3;
+    conn->closeCode = 1006;
+    if (conn->errorMsg.empty()) conn->errorMsg = "WebSocket: " + why;
+    return false;
 }
 
 bool addWebSocketFds(const std::function<void(socket_t, bool)>& add)
@@ -260,6 +331,15 @@ bool addWebSocketFds(const std::function<void(socket_t, bool)>& add)
         add(fd, !conn->outbox.empty());
     }
     return ready;
+}
+
+// The bytes of messages the socket has not taken.
+static size_t ws_waiting(const WSConnection* conn)
+{
+    size_t bytes = 0;
+    for (const auto& out : conn->outbox)
+        bytes += out.sent ? (std::min)(out.content, out.data.size() - out.sent) : out.content;
+    return bytes;
 }
 
 // ---------------------------------------------------------------------------
@@ -295,21 +375,24 @@ static bronze::Value js_ws_send(bronze::Value, std::span<const bronze::Value> ar
 
     auto it = g_ws_conns.find(id);
     if (it == g_ws_conns.end() || it->second->state != 1) return ev::fromBool(false);
-    return ev::fromBool(ws_send(it->second, std::move(payload), binary ? CURLWS_BINARY : CURLWS_TEXT));
+    WSConnection* conn = it->second;
+    const size_t queued = ws_waiting(conn) + payload.size();
+    const bool sent = ws_send(conn, payload, binary ? WebSocketFrames::kBinary : WebSocketFrames::kText);
+    const size_t waiting = ws_waiting(conn);
+    if (queued > waiting) conn->takenThisTurn += queued - waiting;
+    return ev::fromBool(sent);
 }
 
 // ---------------------------------------------------------------------------
-// __brokit_ws_buffered(id) → bytes of data sent but not yet taken by the socket
+// __brokit_ws_buffered(id) → bytes of data given to send() that the socket had
+// not taken when this turn of the event loop began (the last tick)
 // ---------------------------------------------------------------------------
 static bronze::Value js_ws_buffered(bronze::Value, std::span<const bronze::Value> args)
 {
     ArgReader reader(args);
     auto it = g_ws_conns.find(args.empty() ? -1 : reader.getInt(0, -1));
     if (it == g_ws_conns.end()) return ev::fromDouble(0);
-    size_t bytes = 0;
-    for (const auto& out : it->second->outbox)
-        if (out.flags & (CURLWS_TEXT | CURLWS_BINARY)) bytes += out.data.size() - out.sent;
-    return ev::fromDouble(static_cast<double>(bytes));
+    return ev::fromDouble(static_cast<double>(ws_waiting(it->second) + it->second->takenThisTurn));
 }
 
 // ---------------------------------------------------------------------------
@@ -350,17 +433,11 @@ static bronze::Value js_ws_close(bronze::Value, std::span<const bronze::Value> a
     int code = reader.getInt(1, 1000);
     std::string reason = reader.getString(2, "");
 
-    // Close frame: 2-byte network-order code + reason
-    std::vector<uint8_t> payload;
-    payload.push_back(static_cast<uint8_t>((code >> 8) & 0xFF));
-    payload.push_back(static_cast<uint8_t>(code & 0xFF));
-    payload.insert(payload.end(), reason.begin(), reason.end());
-
     conn->closeCode = code;
     conn->closeReason = reason;
 
     // (Behind whatever is still to go: a close does not cut off what was sent.)
-    ws_send(conn, std::move(payload), CURLWS_CLOSE);
+    ws_send(conn, closePayload(code, reason), WebSocketFrames::kClose);
 
     return ev::fromBool(true);
 }
@@ -449,6 +526,7 @@ static bronze::Value js_ws_state(bronze::Value, std::span<const bronze::Value> a
 static bronze::Value js_ws_tick(bronze::Value, std::span<const bronze::Value>)
 {
     if (!g_ws_multi && g_ws_conns.empty()) return ev::fromDouble(0);
+    for (auto& [id, conn] : g_ws_conns) conn->takenThisTurn = 0;
 
     // Pump curl_multi for connecting handles
     if (g_ws_multi && !g_ws_connecting.empty()) {
@@ -475,17 +553,25 @@ static bronze::Value js_ws_tick(bronze::Value, std::span<const bronze::Value>)
             if (msg->data.result != CURLE_OK)
                 curl_multi_remove_handle(g_ws_multi, easy);
 
+            std::string why;
             if (msg->data.result == CURLE_OK) {
+                conn->extensions = answerHeader(easy, "Sec-WebSocket-Extensions");
+                conn->protocol = answerHeader(easy, "Sec-WebSocket-Protocol");
+            }
+            if (msg->data.result == CURLE_OK && conn->frames.accept(conn->extensions, why)) {
                 conn->state = 1; // open
                 conn->connected = true;
                 if (conn->promise.valid()) {
-                    ev::resolvePromise(conn->promise.get(), ev::fromBool(true));
+                    ObjectBuilder agreed;
+                    agreed.set("extensions", conn->extensions);
+                    agreed.set("protocol", conn->protocol);
+                    ev::resolvePromise(conn->promise.get(), agreed.get());
                     conn->promise.reset();
                 }
             } else {
                 conn->state = 3; // closed (failed)
                 const bool refused = !conn->refusal.empty();
-                conn->errorMsg = refused ? conn->refusal : curl_easy_strerror(msg->data.result);
+                conn->errorMsg = refused ? conn->refusal : !why.empty() ? why : curl_easy_strerror(msg->data.result);
                 if (conn->promise.valid()) {
                     ev::Persistent err{refused ? newAccessError(conn->errorMsg, kNetDeniedCode)
                                                : newError("Error", conn->errorMsg)};
@@ -520,57 +606,18 @@ static bronze::Value js_ws_tick(bronze::Value, std::span<const bronze::Value>)
         for (size_t taken = 0;;) {
             if (taken >= kBudget) { conn->moreToRead = true; break; }
             size_t nread = 0;
-            const struct curl_ws_frame* meta = nullptr;
-            CURLcode rc = curl_ws_recv(conn->easy, buf, room.size(), &nread, &meta);
-
+            const CURLcode rc = curl_easy_recv(conn->easy, buf, room.size(), &nread);
             if (rc == CURLE_AGAIN) break;
-            // (Never nothing, so that empty frames end too.)
-            taken += nread + 64;
-            if (rc != CURLE_OK) {
-                if (conn->state != 3) {
-                    conn->state = 3;
-                    if (conn->closeCode == 0) conn->closeCode = 1006;
-                    if (conn->errorMsg.empty())
-                        conn->errorMsg = std::string("curl_ws_recv: ") +
-                                         curl_easy_strerror(rc);
-                }
-                break;
-            }
-
-            if (!meta) break;
-
-            if (meta->flags & CURLWS_CLOSE) {
-                if (nread >= 2) {
-                    conn->closeCode = (static_cast<uint8_t>(buf[0]) << 8) |
-                                       static_cast<uint8_t>(buf[1]);
-                    if (nread > 2) {
-                        conn->closeReason.assign(buf + 2, nread - 2);
-                    }
-                } else {
-                    conn->closeCode = 1005;
-                }
+            if (rc != CURLE_OK || nread == 0) {   // (nothing: the server is gone, without a close)
                 conn->state = 3;
+                if (conn->closeCode == 0) conn->closeCode = 1006;
+                if (conn->errorMsg.empty())
+                    conn->errorMsg = std::string("WebSocket receive: ") +
+                                     curl_easy_strerror(rc != CURLE_OK ? rc : CURLE_GOT_NOTHING);
                 break;
             }
-
-            if (meta->flags & CURLWS_PING) {
-                if (!ws_send(conn, std::vector<uint8_t>(buf, buf + nread), CURLWS_PONG)) break;
-                continue;
-            }
-
-            if (meta->flags & (CURLWS_TEXT | CURLWS_BINARY)) {
-                conn->partialData.insert(conn->partialData.end(), buf, buf + nread);
-                conn->partialBinary = (meta->flags & CURLWS_BINARY) != 0;
-
-                // (CURLWS_CONT: another fragment of this message follows.)
-                if (meta->bytesleft == 0 && !(meta->flags & CURLWS_CONT)) {
-                    WSConnection::Message msg;
-                    msg.data = std::move(conn->partialData);
-                    msg.binary = conn->partialBinary;
-                    conn->inbox.push_back(std::move(msg));
-                    conn->partialData.clear();
-                }
-            }
+            taken += nread;
+            if (!ws_receive(conn, {reinterpret_cast<const uint8_t*>(buf), nread})) break;
         }
     }
 

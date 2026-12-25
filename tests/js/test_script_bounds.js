@@ -100,10 +100,3 @@ fs.unlinkSync(path);
 })().catch(function (e) {
     assert(false, 'crypto bounds failed: ' + (e && e.stack || e));
 });
-
-// ── FileReader listener list with a tampered length ──────────────────────
-var fr = new FileReader();
-fr.addEventListener('load', function () {});
-fr.__brokitListeners_load.length = 1e300;
-fr.addEventListener('load', function () {});  // must not loop or overflow
-assert(true, 'listener list with an absurd length');

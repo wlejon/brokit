@@ -18,7 +18,8 @@ const isWin = process.platform === 'win32';
 // A filename carrying shell metacharacters. `&` is a command separator in both
 // cmd and sh, and the parenthesised tail trips cmd's block parser. All of these
 // are legal in a Windows filename, so a real user really can produce this.
-const HOSTILE_NAME = 'brokit & echo PWNED (test).txt';
+// The process id is in it because two runs may go on at once.
+const HOSTILE_NAME = 'brokit & echo PWNED (test ' + process.pid + ').txt';
 const TOKEN = 'brokit-argv-token';
 const hostilePath = path.join(os.tmpdir(), HOSTILE_NAME);
 fs.writeFileSync(hostilePath, TOKEN + '\n');
@@ -105,5 +106,9 @@ shellSpawn.stdout.on('data', function (c) { shellOut += c; });
 shellSpawn.on('close', function () {
     assert(shellOut.indexOf('spawn_shell_opt_in') !== -1,
            'spawn shell:true runs a shell builtin');
-    try { fs.unlinkSync(hostilePath); } catch (e) { /* best effort */ }
 });
+
+// Once every child has read it.
+globalThis.__test_onDone = function () {
+    try { fs.unlinkSync(hostilePath); } catch (e) { /* best effort */ }
+};

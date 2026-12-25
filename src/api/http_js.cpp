@@ -1,13 +1,12 @@
 #include "api/api.h"
-#include "embed/embed.h"
-
-extern "C" void bronze_http_main();
+#include "api/node_natives.h"
 
 namespace brokit::api {
 
 void installHttpJS()
 {
-    bronze::embed::runEntry(bronze_http_main);
+    deferNodeModule("http", "http http_server http_client");
+    deferNodeModule("http-serve", "http_serve");
 }
 
 } // namespace brokit::api

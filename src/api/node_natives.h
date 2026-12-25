@@ -1,0 +1,34 @@
+#pragma once
+
+// The native halves of the modules js/node_modules.js defers, each installed
+// just before its file is first run (node_modules.cpp).
+
+namespace brokit::api {
+
+/// Make the modules `names` (space-separated) the result of running `files`,
+/// the first time one of them, or one of the `globals` they make, is asked for.
+void deferNodeModule(const char* names, const char* files, const char* globals = nullptr);
+
+void installAsyncContextNatives();   // async_context.cpp
+void installNodeFsNatives();         // node_fs.cpp
+void installNodeProcessNatives();    // node_process.cpp
+void installNodeVmNatives();         // node_vm.cpp
+void installNodeTlsNatives();        // node_tls.cpp
+void installNodeDnsNatives();        // node_dns.cpp
+void installCryptoKeyNatives();      // crypto_keys.cpp
+void installCalendarNatives();       // calendar_zone.cpp
+void installArchiveNatives();        // archive_js.cpp
+
+/// A dns question of this thread's is not answered yet: also part of what
+/// __brokit_net_has_pending answers. resetDns() forgets them (resetPageState).
+bool dnsHasPending();
+void resetDns();
+
+/// The program is reading process.stdin and it has not ended: part of what
+/// __brokit_net_has_pending answers (node_process.cpp).
+bool stdinHasPending();
+
+/// Every AsyncLocalStorage frame of this thread forgotten (resetPageState).
+void resetAsyncContext();
+
+} // namespace brokit::api

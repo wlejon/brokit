@@ -1,33 +1,88 @@
-// Node-compat `events` module — EventEmitter.
-// Classic script (no import/export) — attaches via globalThis, matching the
-// other brokit JS-layer modules (see abort.js for the install pattern).
+// Node-compat `events` module: EventEmitter, which is the module itself.
+// Classic script (no import/export): attaches via globalThis, matching the
+// other brokit JS-layer modules. `on` (the async iterator) and
+// EventEmitterAsyncResource are in node_events.js, loaded when used.
 
 (function() {
     'use strict';
 
-    function EventEmitter() {
-        this._events = Object.create(null);
-        this._eventsCount = 0;
-        this._maxListeners = undefined;
+    var kErrorMonitor = Symbol('events.errorMonitor');
+    var kRejection = Symbol.for('nodejs.rejection');
+    var kCapture = Symbol('kCapture');
+
+    function EventEmitter(options) {
+        if (this._events === undefined || this._events === Object.getPrototypeOf(this)._events) {
+            this._events = Object.create(null);
+            this._eventsCount = 0;
+        }
+        this._maxListeners = this._maxListeners || undefined;
+        if (options && options.captureRejections !== undefined) {
+            if (typeof options.captureRejections !== 'boolean') {
+                throw badArg('The "options.captureRejections" property must be of type boolean.');
+            }
+            this[kCapture] = options.captureRejections;
+        } else if (EventEmitter.captureRejections) {
+            this[kCapture] = true;
+        }
     }
 
-    EventEmitter.defaultMaxListeners = 10;
+    EventEmitter.prototype._events = undefined;
+    EventEmitter.prototype._eventsCount = 0;
+    EventEmitter.prototype._maxListeners = undefined;
+
+    function badArg(message) {
+        var e = new TypeError(message);
+        e.code = 'ERR_INVALID_ARG_TYPE';
+        return e;
+    }
+
+    function checkListener(listener) {
+        if (typeof listener !== 'function') {
+            throw badArg('The "listener" argument must be of type function. Received ' +
+                (listener === null ? 'null' : typeof listener));
+        }
+    }
+
+    function checkMax(n) {
+        if (typeof n !== 'number' || !(n >= 0)) {
+            var e = new RangeError('The value of "n" is out of range. It must be a non-negative number. Received ' + String(n));
+            e.code = 'ERR_OUT_OF_RANGE';
+            throw e;
+        }
+    }
+
+    var defaultMax = 10;
+    Object.defineProperty(EventEmitter, 'defaultMaxListeners', {
+        enumerable: true, configurable: true,
+        get: function() { return defaultMax; },
+        set: function(n) { checkMax(n); defaultMax = n; }
+    });
 
     EventEmitter.prototype.setMaxListeners = function(n) {
+        checkMax(n);
         this._maxListeners = n;
         return this;
     };
 
     EventEmitter.prototype.getMaxListeners = function() {
-        return this._maxListeners === undefined
-            ? EventEmitter.defaultMaxListeners
-            : this._maxListeners;
+        return this._maxListeners === undefined ? defaultMax : this._maxListeners;
     };
 
+    function warnOfMany(emitter, type, count) {
+        var process = globalThis.process;
+        if (!process || typeof process.emitWarning !== 'function') return;
+        var name = emitter.constructor && emitter.constructor.name || 'EventEmitter';
+        var w = new Error('Possible EventEmitter memory leak detected. ' + count + ' ' + String(type) +
+            ' listeners added to [' + name + ']. Use emitter.setMaxListeners() to increase limit');
+        w.name = 'MaxListenersExceededWarning';
+        w.emitter = emitter;
+        w.type = type;
+        w.count = count;
+        process.emitWarning(w);
+    }
+
     function _addListener(emitter, type, listener, prepend) {
-        if (typeof listener !== 'function') {
-            throw new TypeError('The "listener" argument must be of type Function');
-        }
+        checkListener(listener);
         if (!emitter._events) {
             emitter._events = Object.create(null);
             emitter._eventsCount = 0;
@@ -42,6 +97,11 @@
         } else {
             if (prepend) existing.unshift(listener);
             else existing.push(listener);
+            var most = emitter._maxListeners === undefined ? defaultMax : emitter._maxListeners;
+            if (most > 0 && existing.length > most && !existing.warned) {
+                existing.warned = true;
+                warnOfMany(emitter, type, existing.length);
+            }
         }
         return emitter;
     }
@@ -56,39 +116,31 @@
     };
 
     function _onceWrap(emitter, type, listener) {
+        checkListener(listener);
         var fired = false;
         function wrapped() {
-            if (fired) return;
+            if (fired) return undefined;
             fired = true;
             emitter.removeListener(type, wrapped);
-            listener.apply(emitter, arguments);
+            return listener.apply(emitter, arguments);
         }
         wrapped.listener = listener;
         return wrapped;
     }
 
     EventEmitter.prototype.once = function(type, listener) {
-        if (typeof listener !== 'function') {
-            throw new TypeError('The "listener" argument must be of type Function');
-        }
-        _addListener(this, type, _onceWrap(this, type, listener), false);
+        this.on(type, _onceWrap(this, type, listener));
         return this;
     };
 
     EventEmitter.prototype.prependOnceListener = function(type, listener) {
-        if (typeof listener !== 'function') {
-            throw new TypeError('The "listener" argument must be of type Function');
-        }
-        _addListener(this, type, _onceWrap(this, type, listener), true);
+        this.prependListener(type, _onceWrap(this, type, listener));
         return this;
     };
 
     EventEmitter.prototype.removeListener = function(type, listener) {
-        if (typeof listener !== 'function') {
-            throw new TypeError('The "listener" argument must be of type Function');
-        }
-        if (!this._events) return this;
-        var list = this._events[type];
+        checkListener(listener);
+        var list = this._events && this._events[type];
         if (!list) return this;
 
         var position = -1;
@@ -118,7 +170,13 @@
     EventEmitter.prototype.removeAllListeners = function(type) {
         if (!this._events) return this;
 
-        if (arguments.length === 0) {
+        if (arguments.length === 0 || type === undefined) {
+            if (this._events.removeListener) {
+                var names = this.eventNames();
+                for (var n = 0; n < names.length; n++) {
+                    if (names[n] !== 'removeListener') this.removeAllListeners(names[n]);
+                }
+            }
             this._events = Object.create(null);
             this._eventsCount = 0;
             return this;
@@ -140,30 +198,60 @@
         return this;
     };
 
-    EventEmitter.prototype.emit = function(type) {
-        var args = Array.prototype.slice.call(arguments, 1);
-
-        var hasListeners = !!(this._events && this._events[type] && this._events[type].length);
-
-        if (!hasListeners) {
-            if (type === 'error') {
-                var er = args.length > 0 ? args[0] : undefined;
-                if (er instanceof Error) throw er;
-                var wrapped = new Error(er !== undefined ? String(er) : 'Unhandled error.');
-                wrapped.context = er;
-                throw wrapped;
+    // A listener's promise that failed is an 'error' of the emitter.
+    function onRejected(emitter, err, type, args) {
+        queueMicrotask(function() {
+            if (typeof emitter[kRejection] === 'function') {
+                emitter[kRejection].apply(emitter, [err, type].concat(args));
+                return;
             }
-            return false;
+            var capturing = emitter[kCapture];
+            emitter[kCapture] = false;   // (or one that fails in 'error' goes round for ever)
+            try {
+                emitter.emit('error', err);
+            } finally {
+                emitter[kCapture] = capturing;
+            }
+        });
+    }
+
+    function unhandled(er) {
+        if (er instanceof Error) return er;
+        var M = globalThis.__brokit_modules;
+        var text = er === undefined ? 'undefined' : String(er);
+        try { text = M.util.inspect(er); } catch (e) { /* its own text will do */ }
+        var wrapped = new Error('Unhandled error. (' + text + ')');
+        wrapped.context = er;
+        wrapped.code = 'ERR_UNHANDLED_ERROR';
+        return wrapped;
+    }
+
+    EventEmitter.prototype.emit = function(type) {
+        var events = this._events, list = events && events[type];
+        var args = [];
+        for (var a = 1; a < arguments.length; a++) args.push(arguments[a]);
+
+        if (type === 'error') {
+            if (events && events[kErrorMonitor]) this.emit.apply(this, [kErrorMonitor].concat(args));
+            if (!list || !list.length) throw unhandled(args[0]);
         }
+        if (!list || !list.length) return false;
 
         // Snapshot so listeners added/removed during emit don't disturb this
         // iteration (Node semantics).
-        var handlers = this._events[type].slice();
+        var handlers = list.length === 1 ? [list[0]] : list.slice();
         for (var i = 0; i < handlers.length; i++) {
-            handlers[i].apply(this, args);
+            var result = handlers[i].apply(this, args);
+            if (this[kCapture] && result && typeof result.then === 'function') {
+                watchResult(this, result, type, args);
+            }
         }
         return true;
     };
+
+    function watchResult(emitter, result, type, args) {
+        result.then(undefined, function(err) { onRejected(emitter, err, type, args); });
+    }
 
     EventEmitter.prototype.listeners = function(type) {
         if (!this._events || !this._events[type]) return [];
@@ -175,26 +263,85 @@
         return this._events[type].slice();
     };
 
-    EventEmitter.prototype.listenerCount = function(type) {
-        if (!this._events || !this._events[type]) return 0;
-        return this._events[type].length;
+    EventEmitter.prototype.listenerCount = function(type, listener) {
+        var list = this._events && this._events[type];
+        if (!list) return 0;
+        if (!listener) return list.length;
+        return list.filter(function(l) { return l === listener || l.listener === listener; }).length;
     };
 
     EventEmitter.prototype.eventNames = function() {
         if (!this._events) return [];
-        var keys = Object.keys(this._events);
-        if (typeof Object.getOwnPropertySymbols === 'function') {
-            keys = keys.concat(Object.getOwnPropertySymbols(this._events));
-        }
-        return keys;
+        return Object.keys(this._events).concat(Object.getOwnPropertySymbols(this._events));
     };
+
+    // ── What the module has beside the class ─────────────────────────────────
+
+    function abortError(signal) {
+        var e = new Error('The operation was aborted');
+        e.name = 'AbortError';
+        e.code = 'ABORT_ERR';
+        if (signal.reason !== undefined) e.cause = signal.reason;
+        return e;
+    }
+
+    function once(emitter, name, options) {
+        var signal = options && options.signal;
+        return new Promise(function(resolve, reject) {
+            if (signal && signal.aborted) { reject(abortError(signal)); return; }
+            var target = typeof emitter.on !== 'function' && typeof emitter.addEventListener === 'function';
+            function cleanup() {
+                if (target) {
+                    emitter.removeEventListener(name, ok);
+                } else {
+                    emitter.removeListener(name, ok);
+                    if (name !== 'error') emitter.removeListener('error', failed);
+                }
+                if (signal) signal.removeEventListener('abort', aborted);
+            }
+            function ok() {
+                cleanup();
+                resolve(Array.prototype.slice.call(arguments));
+            }
+            function failed(err) { cleanup(); reject(err); }
+            function aborted() { cleanup(); reject(abortError(signal)); }
+            if (target) {
+                emitter.addEventListener(name, ok);
+            } else {
+                emitter.on(name, ok);
+                if (name !== 'error') emitter.on('error', failed);
+            }
+            if (signal) signal.addEventListener('abort', aborted);
+        });
+    }
 
     globalThis.EventEmitter = EventEmitter;
 
     globalThis.__brokit_modules = globalThis.__brokit_modules || {};
-    var eventsModule = EventEmitter;
-    eventsModule.EventEmitter = EventEmitter;
-    eventsModule.default = EventEmitter;
-    eventsModule.once = function(emitter, name){ return new Promise(function(res, rej){ function ok(){ emitter.off(name, ok); emitter.off('error', err); res(Array.prototype.slice.call(arguments)); } function err(e){ emitter.off(name, ok); rej(e); } emitter.on(name, ok); emitter.once('error', err); }); };
-    globalThis.__brokit_modules['events'] = eventsModule;
+    EventEmitter.EventEmitter = EventEmitter;
+    EventEmitter.default = EventEmitter;
+    EventEmitter.once = once;
+    EventEmitter.errorMonitor = kErrorMonitor;
+    EventEmitter.captureRejectionSymbol = kRejection;
+    EventEmitter.captureRejections = false;
+    EventEmitter.usingDomains = false;
+    EventEmitter.init = function(options) { EventEmitter.call(this, options); };
+    EventEmitter.listenerCount = function(emitter, type) {
+        return typeof emitter.listenerCount === 'function' ? emitter.listenerCount(type)
+            : EventEmitter.prototype.listenerCount.call(emitter, type);
+    };
+    EventEmitter.getEventListeners = function(emitter, type) {
+        return typeof emitter.listeners === 'function' ? emitter.listeners(type) : [];
+    };
+    EventEmitter.getMaxListeners = function(emitter) {
+        return typeof emitter.getMaxListeners === 'function' ? emitter.getMaxListeners() : defaultMax;
+    };
+    EventEmitter.setMaxListeners = function(n) {
+        checkMax(n);
+        if (arguments.length < 2) { defaultMax = n; return; }
+        for (var i = 1; i < arguments.length; i++) {
+            if (arguments[i] && typeof arguments[i].setMaxListeners === 'function') arguments[i].setMaxListeners(n);
+        }
+    };
+    globalThis.__brokit_modules['events'] = EventEmitter;
 })();

@@ -24,7 +24,9 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -158,7 +160,8 @@ struct Text { std::string data; };
 struct Names { std::vector<std::string> names; };
 struct Dirents { std::vector<DirentOut> entries; };
 
-using Result = std::variant<std::monostate, FsError, Bytes, Text, StatFields, Names, Dirents>;
+// PoolSettle is runOnPool's: it settles the promise itself.
+using Result = std::variant<std::monostate, FsError, Bytes, Text, StatFields, Names, Dirents, PoolSettle>;
 
 const char* codeFor(const std::error_code& ec) { return fsErrorCode(ec); }
 
@@ -456,16 +459,45 @@ Pool& pool()
 
 // This thread's unsettled promises, by job id. Heap-held and never destroyed:
 // a thread_local destructor would run after the thread's runtime is gone.
+struct Waiting {
+    ev::Persistent* promise = nullptr;
+    bronze::Realm* realm = nullptr;  // that asked, whose errors and arrays the answer is made of
+};
 struct Pending {
     uint64_t next = 1;
-    std::unordered_map<uint64_t, ev::Persistent*> promises;
+    std::unordered_map<uint64_t, Waiting> promises;
 };
 thread_local Pending* t_pending = nullptr;
 
+// What a realm being destroyed still waits for is forgotten with it.
+void forgetRealm(bronze::Realm* realm)
+{
+    if (!t_pending) return;
+    std::erase_if(t_pending->promises, [realm](const auto& entry) {
+        if (entry.second.realm != realm) return false;
+        delete entry.second.promise;
+        return true;
+    });
+}
+
 Pending& pending()
 {
-    if (!t_pending) t_pending = new Pending();
+    if (!t_pending) {
+        t_pending = new Pending();
+        ev::addRealmDestroyHook(forgetRealm);
+    }
     return *t_pending;
+}
+
+// Queue `work` for this thread and answer its promise.
+bronze::Value submitWork(std::function<Result()> work)
+{
+    Pending& pend = pending();
+    const uint64_t id = pend.next++;
+    auto* promise = new ev::Persistent(ev::createPromise());
+    pend.promises.emplace(id, Waiting{promise, ev::currentRealm()});
+    pool().submit(Job{std::this_thread::get_id(), id, std::move(work)});
+    return promise->get();
 }
 
 // ---- results to JS (on the owning thread) -----------------------------------------
@@ -501,6 +533,8 @@ bronze::Value resultToJs(const Result& r)
             ArrayBuilder arr;
             for (const auto& n : v.names) arr.push(ev::fromUtf8(n));
             return arr.get();
+        } else if constexpr (std::is_same_v<T, PoolSettle>) {
+            return ev::undefined();
         } else {
             ArrayBuilder arr;
             for (const auto& d : v.entries) {
@@ -790,12 +824,7 @@ bronze::Value js_fs_async(bronze::Value, std::span<const bronze::Value> a)
 
     if (!refusal.empty()) return rejectedAccessPromise(refusal, kFsDeniedCode, absoluteFsPath(refusedPath, refusedFollow));
 
-    Pending& pend = pending();
-    const uint64_t id = pend.next++;
-    auto* promise = new ev::Persistent(ev::createPromise());
-    pend.promises.emplace(id, promise);
-    pool().submit(Job{std::this_thread::get_id(), id, std::move(work)});
-    return promise->get();
+    return submitWork(std::move(work));
 }
 
 // Settle this thread's finished operations. Returns how many.
@@ -806,12 +835,18 @@ bronze::Value js_fs_async_tick(bronze::Value, std::span<const bronze::Value>)
     for (Done& d : done) {
         auto it = t_pending->promises.find(d.id);
         if (it == t_pending->promises.end()) continue;
-        ev::Persistent* promise = it->second;
+        const Waiting waiting = it->second;
         t_pending->promises.erase(it);
+        const std::unique_ptr<ev::Persistent> promise(waiting.promise);
+        std::optional<ev::RealmScope> scope;
+        if (waiting.realm && waiting.realm != ev::currentRealm()) scope.emplace(waiting.realm);
+        if (const auto* settle = std::get_if<PoolSettle>(&d.result)) {
+            (*settle)(*promise);
+            continue;
+        }
         ev::Persistent value{resultToJs(d.result)};
         if (std::holds_alternative<FsError>(d.result)) ev::rejectPromise(promise->get(), value.get());
         else ev::resolvePromise(promise->get(), value.get());
-        delete promise;
     }
     return ev::fromDouble(static_cast<double>(done.size()));
 }
@@ -830,8 +865,13 @@ void resetFSAsync()
     // dropped there, and the ids keep counting, so a later call cannot be
     // handed an old result.
     if (!t_pending) return;
-    for (auto& [id, promise] : t_pending->promises) delete promise;
+    for (auto& [id, waiting] : t_pending->promises) delete waiting.promise;
     t_pending->promises.clear();
+}
+
+bronze::Value runOnPool(std::function<PoolSettle()> work)
+{
+    return submitWork([work = std::move(work)]() -> Result { return work(); });
 }
 
 void installFSAsync()

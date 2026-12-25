@@ -2,6 +2,7 @@
 #include "api/api.h"
 #include "api/object_builder.h"
 #include "embed/embed_access.h"
+#include "eval/eval.h"
 #include <curl/curl.h>
 
 #include <algorithm>
@@ -204,6 +205,10 @@ static TestResult runTestFile(const std::string& path) {
 
     brokit::Runtime rt;
 
+    // eval() and new Function, as a host with a compiler has them; `vm` is
+    // built on them.
+    bronze::eval::installDefaultDynamicHooks();
+
     // Install all APIs
     brokit::api::installAll();
     brokit::Runtime::setLogCallback(captureLog);
@@ -300,6 +305,7 @@ static TestResult runTestFile(const std::string& path) {
     ev::Persistent pCpHasPending = rootedFn("__brokit_cp_has_pending");
     ev::Persistent pFsHasPending = rootedFn("__brokit_fs_async_has_pending");
     ev::Persistent pFsTick = rootedFn("__brokit_fs_async_tick");
+    ev::Persistent pIdbHasPending = rootedFn("__brokit_idb_has_pending");  // run by its timers
     ev::Persistent pTimersTick = rootedFn("__brokit_tick_timers");
 
     auto isFn = [](const ev::Persistent& p) { return ev::isFunction(p.get()); };
@@ -310,8 +316,9 @@ static TestResult runTestFile(const std::string& path) {
     bool haveCp = isFn(pCpHasPending);
     bool haveFs = isFn(pFsHasPending) && isFn(pFsTick);
     bool haveTimers = isFn(pTimersTick);
+    bool haveIdb = isFn(pIdbHasPending) && haveTimers;
 
-    if (haveFetch || haveWs || haveFw || haveNet || haveCp || haveFs) {
+    if (haveFetch || haveWs || haveFw || haveNet || haveCp || haveFs || haveIdb) {
         for (int iters = 0; iters < 3000; iters++) { // max ~30s at 10ms sleep
             bool anyPending = false;
 
@@ -348,6 +355,11 @@ static TestResult runTestFile(const std::string& path) {
                 auto p = ev::call(pFsHasPending.get(), ev::undefined(), {});
                 if (!p.thrown && ev::toBool(p.value)) anyPending = true;
                 ev::call(pFsTick.get(), ev::undefined(), {});
+            }
+
+            if (haveIdb) {
+                auto p = ev::call(pIdbHasPending.get(), ev::undefined(), {});
+                if (!p.thrown && ev::toBool(p.value)) anyPending = true;
             }
 
             if (haveTimers) {

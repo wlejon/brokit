@@ -1,4 +1,5 @@
 add_subdirectory(runtime)
+add_subdirectory(compress)
 add_subdirectory(api)
 
 # Main library: combines runtime + api into a single target for consumers

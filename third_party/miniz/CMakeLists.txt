@@ -1,7 +1,6 @@
 # miniz 3.0.2 (https://github.com/richgel999/miniz) — single-TU DEFLATE
-# codec (RFC 1950/1951) + crc32, MIT. Backs CompressionStream /
-# DecompressionStream; the gzip (RFC 1952) header/trailer layer lives in
-# src/api/compression.cpp.
+# codec (RFC 1950/1951) + crc32, MIT. The DEFLATE under src/compress, whose
+# deflate.cpp has gzip's (RFC 1952) header and trailer.
 add_library(miniz STATIC miniz.c)
 target_include_directories(miniz PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 

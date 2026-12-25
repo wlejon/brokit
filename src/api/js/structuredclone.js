@@ -37,61 +37,33 @@
     // Platform objects that can be cloned and stored (FileSystemHandle). A
     // host registers a kind as { name, prototype, is(value), write(value),
     // read(text) }: write gives the text that names the object, and read makes
-    // an object of that text. IndexedDB, which keeps values as JSON, stores
-    // one as { STORED_KIND: name, data: text } through stringify and parse.
-    var STORED_KIND = '__brokit:platform-object';
+    // an object of that text. IndexedDB (indexeddb_codec.cpp) stores what
+    // describe answers, and makes the object again with revive.
     var platformTypes = [];
-    var storing = false;
-
-    function revivePlatformObjects(value) {
-        if (value === null || typeof value !== 'object') return value;
-        if (typeof value[STORED_KIND] === 'string') {
-            for (var i = 0; i < platformTypes.length; i++) {
-                if (platformTypes[i].name === value[STORED_KIND]) return platformTypes[i].read(String(value.data));
-            }
-            return value;
-        }
-        var keys = Object.keys(value);
-        for (var ki = 0; ki < keys.length; ki++) {
-            var was = value[keys[ki]];
-            var is = revivePlatformObjects(was);
-            if (is !== was) value[keys[ki]] = is;
-        }
-        return value;
-    }
 
     Object.defineProperty(globalThis, '__brokitPlatformObjects', {
         configurable: true,
         value: {
             register: function(type) {
                 platformTypes.push(type);
-                Object.defineProperty(type.prototype, 'toJSON', {
-                    configurable: true,
-                    writable: true,
-                    value: function toJSON() {
-                        var out = {};
-                        if (storing) {
-                            out[STORED_KIND] = type.name;
-                            out.data = type.write(this);
-                        }
-                        return out;
-                    }
-                });
             },
-            stringify: function(value) {
-                storing = true;
-                try {
-                    return JSON.stringify(value);
-                } finally {
-                    storing = false;
+            describe: function(value) {
+                for (var i = 0; i < platformTypes.length; i++) {
+                    if (platformTypes[i].is(value)) return [platformTypes[i].name, String(platformTypes[i].write(value))];
                 }
+                return null;
             },
-            parse: function(text) {
-                var value = JSON.parse(text);
-                return String(text).indexOf(STORED_KIND) === -1 ? value : revivePlatformObjects(value);
+            revive: function(name, text) {
+                for (var i = 0; i < platformTypes.length; i++) {
+                    if (platformTypes[i].name === name) return platformTypes[i].read(text);
+                }
+                throw new globalThis.DOMException('nothing here reads a stored ' + name, 'DataCloneError');
             }
         }
     });
+
+    // (Its `streams` is there once the streams are installed, after this.)
+    var web = globalThis.__brokit_web;
 
     function seenTarget(seen, src) {
         for (var i = 0; i < seen.length; i++) {
@@ -249,6 +221,12 @@
             }
         }
 
+        // A stream goes only by transfer
+        var streams = web && web.streams;
+        if (streams && streams.isStream(value)) {
+            throw new globalThis.DOMException('A stream cannot be cloned, only transferred.', 'DataCloneError');
+        }
+
         // Plain object
         var objClone = {};
         seen.push({ src: value, dst: objClone });
@@ -270,6 +248,7 @@
         }
         var seen = [];
         var toDetach = [];
+        var streamTransfers = [];
         if (transferList.length > 0) {
             for (var ti = 0; ti < transferList.length; ti++) {
                 for (var tj = ti + 1; tj < transferList.length; tj++) {
@@ -289,7 +268,10 @@
                 } else if (typeof MessagePort !== 'undefined' && item instanceof MessagePort) {
                     seen.push({ src: item, dst: item });
                 } else {
-                    throw new globalThis.DOMException('Transfer list element is not transferable', 'DataCloneError');
+                    var transfer = web && web.streams ? web.streams.transferOf(item) : null;
+                    if (!transfer) throw new globalThis.DOMException('Transfer list element is not transferable', 'DataCloneError');
+                    seen.push({ src: item, dst: transfer.clone });
+                    streamTransfers.push(transfer);
                 }
             }
         }
@@ -298,6 +280,7 @@
         // length from the live buffer. A clone error leaves nothing detached.
         var result = cloneValue(value, seen);
         for (var di = 0; di < toDetach.length; di++) detachArrayBuffer(toDetach[di]);
+        for (var si = 0; si < streamTransfers.length; si++) streamTransfers[si].commit();
         return result;
     };
 })();
