@@ -66,6 +66,10 @@ struct NetHandle {
 
     // TCP connection lifecycle
     bool connecting = false;   // nonblocking connect() in flight
+    // The host's other addresses, to try when this one does not answer: a
+    // server on 127.0.0.1 is not on ::1, and 'localhost' is both.
+    struct Address { sockaddr_storage at; socklen_t size; };
+    std::deque<Address> addresses;
     bool peerEof = false;      // FIN received
     bool endRequested = false; // end(): send FIN once outBuf drains
     bool wroteShutdown = false;

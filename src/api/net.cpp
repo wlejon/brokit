@@ -336,6 +336,43 @@ void flushOutBuf(NetHandle* h)
     }
 }
 
+void connected(NetHandle* h)
+{
+    h->connecting = false;
+    h->addresses.clear();
+    cacheLocalInfo(h);
+    cacheRemoteInfo(h);
+    NetEvent ev;
+    ev.type = NetEvent::Type::Connect;
+    h->events.push_back(std::move(ev));
+    flushOutBuf(h);
+}
+
+// Begins with the next of the host's addresses. With none left the connection
+// has failed, with `error`, the last one's.
+void connectNext(NetHandle* h, int error)
+{
+    h->connecting = false;
+    while (!h->addresses.empty()) {
+        const NetHandle::Address to = h->addresses.front();
+        h->addresses.pop_front();
+        if (h->fd != BROKIT_INVALID_SOCKET) brokit_closesocket(h->fd);
+        h->fd = ::socket(to.at.ss_family, SOCK_STREAM, IPPROTO_TCP);
+        if (h->fd == BROKIT_INVALID_SOCKET) {
+            error = lastSockError();
+            continue;
+        }
+        setNonBlocking(h->fd);
+        if (::connect(h->fd, reinterpret_cast<const sockaddr*>(&to.at), to.size) == 0) return connected(h);
+        error = lastSockError();
+        if (errInProgress(error)) {
+            h->connecting = true;
+            return;
+        }
+    }
+    failHandle(h, "connect failed: " + sockErrorString(error), sockErrorCode(error));
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -409,33 +446,16 @@ static bronze::Value js_net_tcp_connect(bronze::Value, std::span<const bronze::V
     addrinfo* res = resolve(host, port, AF_UNSPEC, SOCK_STREAM, false, err);
     if (!res) return throwSockError("getaddrinfo ENOTFOUND " + host, "ENOTFOUND");
 
-    socket_t fd = ::socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-    if (fd == BROKIT_INVALID_SOCKET) {
-        std::string msg = sockErrorString(lastSockError());
-        freeaddrinfo(res);
-        return ev::throwError("connect: socket: " + msg);
-    }
-    setNonBlocking(fd);
-
     auto* h = newTcpHandle();
-    h->fd = fd;
-
-    int rc = ::connect(fd, res->ai_addr, static_cast<socklen_t>(res->ai_addrlen));
-    freeaddrinfo(res);
-    if (rc == 0) {
-        cacheLocalInfo(h);
-        cacheRemoteInfo(h);
-        NetEvent evNet;
-        evNet.type = NetEvent::Type::Connect;
-        h->events.push_back(std::move(evNet));
-    } else {
-        int e = lastSockError();
-        if (!errInProgress(e)) {
-            failHandle(h, "connect failed: " + sockErrorString(e), sockErrorCode(e));
-        } else {
-            h->connecting = true;
-        }
+    for (const addrinfo* a = res; a; a = a->ai_next) {
+        NetHandle::Address address{};
+        if (a->ai_addrlen > sizeof(address.at)) continue;
+        std::memcpy(&address.at, a->ai_addr, a->ai_addrlen);
+        address.size = static_cast<socklen_t>(a->ai_addrlen);
+        h->addresses.push_back(address);
     }
+    freeaddrinfo(res);
+    connectNext(h, 0);
     g_handles[h->id] = h;
     if (!h->closed) holdNet(h, url);
     return ev::fromDouble(h->id);
@@ -827,20 +847,14 @@ static bronze::Value js_net_tick(bronze::Value, std::span<const bronze::Value>)
                     getsockopt(h->fd, SOL_SOCKET, SO_ERROR,
                                reinterpret_cast<char*>(&soerr), &elen);
                     if (soerr == 0 && !errFlag) {
-                        h->connecting = false;
-                        cacheLocalInfo(h);
-                        cacheRemoteInfo(h);
-                        NetEvent evNet;
-                        evNet.type = NetEvent::Type::Connect;
-                        h->events.push_back(std::move(evNet));
-                        flushOutBuf(h);
+                        connected(h);
                     } else {
 #ifdef _WIN32
                         if (!soerr) soerr = WSAECONNREFUSED;
 #else
                         if (!soerr) soerr = ECONNREFUSED;
 #endif
-                        failHandle(h, "connect failed: " + sockErrorString(soerr), sockErrorCode(soerr));
+                        connectNext(h, soerr);
                     }
                 }
                 break;
