@@ -333,6 +333,15 @@
         },
     }.fetch;
     Object.defineProperty(fetch, '__intercept', { value: null, writable: true, enumerable: false });
+    // xhr.js's: [response, bytes] of what is at hand (a file, data:, blob:), in
+    // the call; undefined of anything else. Throws where the host refuses it.
+    const nativeLocal = globalThis.__brokit_fetch_local;
+    web.fetchLocal = (url) => {
+        const request = requestOf(new Request(url)), response = nativeLocal(request.given), record = responseOf(response);
+        if (!record) return undefined;
+        if (record.url === request.given) record.url = request.url;
+        return [response, (record.body && record.body.bytes) || new Uint8Array(0)];
+    };
     Object.defineProperty(Request, '_fetch', { value: fetch });
     globalThis.fetch = fetch;
 })();

@@ -17,8 +17,25 @@ try { new WebSocket(); } catch (e) { threw = true; }
 assert(threw, 'throws without URL');
 
 threw = false;
-try { new WebSocket('http://example.com'); } catch (e) { threw = true; }
-assert(threw, 'throws with http URL');
+try { new WebSocket('ws://example.com/#part'); } catch (e) { threw = e instanceof DOMException && e.name === 'SyntaxError'; }
+assert(threw, 'throws with a fragment');
+
+// The URL is the parsed one's, and http stands for ws.
+[['ws://127.0.0.1:1', 'ws://127.0.0.1:1/'], ['HTTP://127.0.0.1:1/a/../b', 'ws://127.0.0.1:1/b'], ['https://127.0.0.1:1/', 'wss://127.0.0.1:1/']].forEach(function(c) {
+    var made = new WebSocket(c[0]);
+    assertEqual(made.url, c[1], c[0]);
+    made.close();
+});
+
+// Closed while it connects: closing at first, then an error and a close.
+(function() {
+    var early = new WebSocket('ws://127.0.0.1:1/early'), seen = [];
+    early.onopen = early.onerror = early.onclose = function(e) { seen.push(e.type + early.readyState + (e.code || '')); };
+    early.close();
+    assertEqual(early.readyState, WebSocket.CLOSING, 'closing');
+    assertEqual(seen.length, 0, 'nothing fires in the call');
+    setTimeout(function() { assertEqual(seen.join(), 'error3,close31006', 'once, and not clean'); }, 200);
+})();
 
 threw = false;
 try { new WebSocket('ftp://example.com'); } catch (e) { threw = true; }
@@ -121,11 +138,11 @@ ws2.close();
 var ws3 = new WebSocket('ws://127.0.0.1:1/will-fail');
 assertEqual(ws3.readyState, WebSocket.CONNECTING, 'ws3 is connecting');
 ws3.close();
-assertEqual(ws3.readyState, WebSocket.CLOSED, 'ws3 closed immediately');
+assertEqual(ws3.readyState, WebSocket.CLOSING, 'ws3 is closing');
 
 // Double close is harmless
 ws3.close();
-assertEqual(ws3.readyState, WebSocket.CLOSED, 'ws3 still closed');
+assertEqual(ws3.readyState, WebSocket.CLOSING, 'ws3 still closing');
 
 // ── send views and blobs ──────────────────────────────────────────────────
 var sentArgs = null;

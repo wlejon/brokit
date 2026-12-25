@@ -605,6 +605,42 @@ static bronze::Value js_fetch_tick(bronze::Value, std::span<const bronze::Value>
 // ---------------------------------------------------------------------------
 // fetch(url, options?) — returns Promise
 // ---------------------------------------------------------------------------
+// The file a local path, a file: URL or a mounted URL origin names: an fs Read,
+// never network.
+static std::string localFileOf(const std::string& url)
+{
+    std::string target = isFileUrl(url) ? fileUrlToPath(url) : url;
+    if (std::string mounted = urlMountPath(url); !mounted.empty()) target = std::move(mounted);
+    // A URL's path is resolved lexically ("a.js/../b" is "b", as a browser's
+    // URL parser has it), never by the file system, which refuses ".." after a
+    // file.
+    if (target.find("..") != std::string::npos || target.find("/./") != std::string::npos) {
+        std::string normal = std::filesystem::path(target).lexically_normal().generic_string();
+        if (!normal.empty()) target = std::move(normal);
+    }
+    return resolveLocalPath(target);
+}
+
+// (url): the Response of a file, a data: or a blob: URL, whose bytes are at
+// hand; undefined where there is none (http, a revoked blob:). A synchronous
+// XMLHttpRequest's.
+static bronze::Value js_fetch_local(bronze::Value, std::span<const bronze::Value> args)
+{
+    ArgReader reader(args);
+    const std::string url = reader.getString(0, "");
+    if (url.empty() || isHttpUrl(url)) return ev::undefined();
+    if (isDataUrl(url)) return buildDataUrlResponse(url);
+    if (isBlobUrl(url)) {
+        bool found = false;
+        const bronze::Value response = buildBlobUrlResponse(url, &found);
+        return found ? response : ev::undefined();
+    }
+    const std::string resolved = localFileOf(url);
+    if (auto r = fsRefusal(resolved, FsAccess::Read); !r.empty())
+        return throwAccessError(r, kFsDeniedCode, absoluteFsPath(resolved));
+    return buildFileResponse(url, resolved);
+}
+
 static bronze::Value js_fetch(bronze::Value, std::span<const bronze::Value> args)
 {
     if (args.empty()) return ev::throwTypeError("fetch: URL required");
@@ -652,18 +688,7 @@ static bronze::Value js_fetch(bronze::Value, std::span<const bronze::Value> args
                 return p.get();
             }
         } else {
-            // A local path, a file: URL or a mounted URL origin: an fs
-            // Read, never network.
-            std::string target = isFileUrl(url) ? fileUrlToPath(url) : url;
-            if (std::string mounted = urlMountPath(url); !mounted.empty()) target = std::move(mounted);
-            // A URL's path is resolved lexically ("a.js/../b" is "b", as a
-            // browser's URL parser has it), never by the file system, which
-            // refuses ".." after a file.
-            if (target.find("..") != std::string::npos || target.find("/./") != std::string::npos) {
-                std::string normal = std::filesystem::path(target).lexically_normal().generic_string();
-                if (!normal.empty()) target = std::move(normal);
-            }
-            std::string resolved = resolveLocalPath(target);
+            std::string resolved = localFileOf(url);
             if (auto r = fsRefusal(resolved, FsAccess::Read); !r.empty())
                 return rejectedAccessPromise(r, kFsDeniedCode, absoluteFsPath(resolved));
             response = buildFileResponse(url, resolved);
@@ -870,6 +895,7 @@ void installFetch()
     }
 
     ev::registerFunction("fetch", js_fetch);
+    ev::registerFunction("__brokit_fetch_local", js_fetch_local);
     ev::registerFunction("__brokit_fetch_tick", js_fetch_tick);
     ev::registerFunction("__brokit_fetch_has_pending", js_fetch_has_pending);
     ev::registerFunction("__brokit_fetch_stream_read", js_fetch_stream_read);

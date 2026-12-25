@@ -3,8 +3,11 @@
 // One request is one call to the wrapped `globalThis.fetch` (the one
 // fetch_classes.js installs, which understands Blob, FormData and typed-array
 // bodies), driven by an AbortController so abort() and `timeout` cancel the
-// transfer rather than just ignoring its result. There is no synchronous
-// fetch, so open(..., false) throws InvalidAccessError.
+// transfer rather than just ignoring its result.
+//
+// open(..., false) is for what is at hand: a file (a path, file: or the host's
+// own origin), data: and blob:, which send() reads before it returns. Of http
+// and https it throws InvalidAccessError: nothing here waits on a network.
 //
 // Events are the platform `Event`, created when they fire, with the
 // ProgressEvent fields (lengthComputable / loaded / total) set on the load,
@@ -19,6 +22,8 @@
 
 (function() {
     var UNSENT = 0, OPENED = 1, HEADERS_RECEIVED = 2, LOADING = 3, DONE = 4;
+
+    var fetchLocal = globalThis.__brokit_web.fetchLocal;   // fetch_classes.js
 
     var RESPONSE_TYPES = ['', 'text', 'json', 'arraybuffer', 'blob'];
 
@@ -93,6 +98,7 @@
             this._method = 'GET';
             this._url = '';
             this._requestHeaders = {};
+            this._sync = false;
             this._sendFlag = false;
             this._hasBody = false;
             this._controller = null;
@@ -239,8 +245,12 @@
     XMLHttpRequest.prototype.open = function(method, url, async, user, password) {
         method = String(method);
         if (/^(delete|get|head|options|post|put)$/i.test(method)) method = method.toUpperCase();
-        if (arguments.length > 2 && async === false) {
-            throw domException('Synchronous XMLHttpRequest is not supported: there is no synchronous fetch.', 'InvalidAccessError');
+        var sync = arguments.length > 2 && !async;
+        if (sync && /^https?:/i.test(new Request(url).url)) {
+            throw domException('A synchronous XMLHttpRequest reads files, data: and blob: URLs, not ' + url, 'InvalidAccessError');
+        }
+        if (sync && this.timeout > 0) {
+            throw domException('A synchronous XMLHttpRequest has no timeout.', 'InvalidAccessError');
         }
 
         // Terminate whatever was in flight; its settlement is stale now.
@@ -252,6 +262,7 @@
 
         this._method = method;
         this._url = String(url);
+        this._sync = sync;
         this._requestHeaders = {};
         this._sendFlag = false;
         this._hasBody = false;
@@ -279,10 +290,39 @@
         this._overrideMime = String(mime).toLowerCase();
     };
 
+    // A synchronous request: answered in the call, with the states and events
+    // the standard leaves it. One that fails throws, and fires nothing.
+    XMLHttpRequest.prototype._sendNow = function() {
+        this._seq++;
+        this._hasBody = false;
+        var got, reason = 'nothing is there';
+        try {
+            got = fetchLocal(this._url);
+        } catch (e) {
+            reason = e.message;
+        }
+        if (!got) {
+            this._resetResponse();
+            this._readyState = DONE;
+            throw domException('XMLHttpRequest.send: ' + this._url + ': ' + reason, 'NetworkError');
+        }
+        var response = got[0];
+        this._status = response.status;
+        this._statusText = response.statusText;
+        this._responseURL = response.url;
+        this._responseHeaders = response.headers;
+        this._responseBytes = this._method === 'HEAD' ? new Uint8Array(0) : got[1];
+        var length = this._responseBytes.length;
+        this._setState(DONE);
+        fireProgress(this, 'load', length, length);
+        fireProgress(this, 'loadend', length, length);
+    };
+
     XMLHttpRequest.prototype.send = function(body) {
         if (this._readyState !== OPENED || this._sendFlag) {
             throw domException('send can only be called once on an OPENED request.', 'InvalidStateError');
         }
+        if (this._sync) return this._sendNow();
         if (body === undefined || this._method === 'GET' || this._method === 'HEAD') body = null;
 
         var headers = {};

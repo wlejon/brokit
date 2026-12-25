@@ -22,7 +22,7 @@ Complete catalog of Web Platform, Procedural Generation, and System (Node.js-sty
 | **Request** | Constructor from URL or Request, method/headers/body, `clone()` |
 | **Response** | Constructor, `text`/`json`/`arrayBuffer`/`blob`/`clone`, static `error`/`redirect`/`json` factories |
 | **fetch** | Real HTTP/HTTPS via libcurl; streaming `response.body` (`ReadableStream`); `gzip`, `deflate`, `br` and `zstd` content encodings, decoded as the body streams (at most 1 GiB); GET/POST/PUT/PATCH; `Headers`/`Request`/`Response`, `FormData`/`Blob`/`ArrayBuffer`/`URLSearchParams` bodies; `file:`, `data:`, and `blob:` URLs; TLS via Schannel on Windows and OpenSSL on Linux/macOS (with Apple SecTrust on macOS; optional mbedTLS) |
-| **XMLHttpRequest** | JS implementation over `fetch`, firing `Event`s |
+| **XMLHttpRequest** | JS implementation over `fetch`, firing `Event`s; synchronous (`open(method, url, false)`) for files, `data:` and `blob:` URLs, not for `http` |
 | **FileReader** | `readAsText`/`readAsArrayBuffer`/`readAsDataURL` over `Blob`/`File` |
 | **CompressionStream / DecompressionStream** | `gzip`, `deflate`, `deflate-raw`, `brotli`, and `zstd` over `src/compress` |
 | **ReadableStream** | Full spec: underlying source, reader, controller, `tee()`, `pipeThrough()`, `pipeTo()`, async iteration, `ReadableStream.from()`, `TextDecoderStream` |

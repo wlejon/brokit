@@ -28,10 +28,12 @@
             throw new TypeError("Failed to construct 'WebSocket': use 'new'");
         if (!url) throw new SyntaxError("Failed to construct 'WebSocket': URL required");
 
-        var urlStr = String(url);
-        // Validate URL scheme
-        if (urlStr.indexOf('ws://') !== 0 && urlStr.indexOf('wss://') !== 0) {
-            throw new SyntaxError("Failed to construct 'WebSocket': URL must use ws:// or wss://");
+        // http and https stand for ws and wss; a fragment has no meaning here.
+        var parsed;
+        try { parsed = new URL(String(url)); } catch (e) { parsed = null; }
+        var urlStr = parsed ? parsed.href.replace(/^http/, 'ws') : '';
+        if (!/^wss?:/.test(urlStr) || parsed.hash) {
+            throw new DOMException("Failed to construct 'WebSocket': '" + url + "' is no ws: or wss: URL", 'SyntaxError');
         }
 
         this.url = urlStr;
@@ -78,18 +80,8 @@
             // page hears. (A page that connects again on 'close' would
             // otherwise have twice the sockets after every failed try.)
             if (self.readyState === CLOSED) return;
-            self.readyState = CLOSED;
-            self._id = -1;
-            self._handleError(err.message || 'Connection failed',
-                              err.name === 'PermissionRevoked' ? err.name : undefined, err.code);
-            var closeEvent = {
-                type: 'close',
-                code: 1006,
-                reason: err.message || '',
-                wasClean: false
-            };
-            if (self._onclose) hand(self._onclose, self, closeEvent);
-            self._dispatch(closeEvent);
+            self._fail(err.message || 'Connection failed', err.message || '',
+                       err.name === 'PermissionRevoked' ? err.name : undefined, err.code);
         });
 
         // Start polling for messages
@@ -188,11 +180,25 @@
         this.readyState = CLOSING;
         globalThis.__brokit_ws_close(this._id, code, reason);
 
-        // If we were still connecting, native layer cleaned up immediately
+        // One still connecting is gone natively, which tells nothing of it: it
+        // fails, once this call is over.
         if (wasConnecting) {
-            this.readyState = CLOSED;
             this._id = -1;
+            var self = this;
+            setTimeout(function() {
+                if (self.readyState !== CLOSED) self._fail('Closed before the connection was made', '');
+            }, 0);
         }
+    };
+
+    // The connection failed: an error, then a close that is not clean.
+    WebSocket.prototype._fail = function(message, reason, name, code) {
+        this.readyState = CLOSED;
+        this._id = -1;
+        this._handleError(message, name, code);
+        var event = { type: 'close', code: 1006, reason: reason, wasClean: false };
+        if (this._onclose) hand(this._onclose, this, event);
+        this._dispatch(event);
     };
 
     // A connection whose grant the host took back carries the Error (name
@@ -209,7 +215,7 @@
     };
 
     WebSocket.prototype._drainEvents = function() {
-        if (this.readyState === CLOSED && this._id === -1) return;
+        if (this._id === -1) return;
 
         var msg;
         while ((msg = globalThis.__brokit_ws_recv(this._id)) !== null) {

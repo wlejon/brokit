@@ -55,11 +55,49 @@ var rtThrew = false;
 try { x0.responseText; } catch (e) { rtThrew = e.name === 'InvalidStateError'; }
 assert(rtThrew, 'responseText throws InvalidStateError when responseType is json');
 
-// --- synchronous open is refused ---
+// --- synchronous: what is at hand is read in send(), and http is refused ---
 var syncThrew = null;
-try { new XMLHttpRequest().open('GET', 'data:text/plain,x', false); } catch (e) { syncThrew = e; }
-assert(syncThrew && syncThrew.name === 'InvalidAccessError', 'open(..., false) throws InvalidAccessError');
+try { new XMLHttpRequest().open('GET', 'http://127.0.0.1:1/x', false); } catch (e) { syncThrew = e; }
+assert(syncThrew && syncThrew.name === 'InvalidAccessError', 'open(http, false) throws InvalidAccessError');
 assert(syncThrew instanceof DOMException, 'InvalidAccessError is a DOMException');
+(function() {
+    var fs = require('fs'), path = require('path');
+    var now = function(url, type, method) {
+        var x = new XMLHttpRequest(), seen = [];
+        x.onreadystatechange = function() { seen.push('rsc' + x.readyState); };
+        ['loadstart', 'progress', 'load', 'error', 'loadend'].forEach(function(t) { x['on' + t] = function() { seen.push(t); }; });
+        x.open(method || 'GET', url, false);
+        if (type) x.responseType = type;
+        x.send();
+        x.seen = seen.join();
+        return x;
+    };
+    var file = path.join(require('os').tmpdir(), 'brokit_xhr_sync_' + Date.now() + '.json');
+    fs.writeFileSync(file, '{"é":1}');
+    var a = now(file);
+    assertEqual(a.status + ' ' + a.readyState + ' ' + a.responseText, '200 4 {"é":1}', 'a file, at once');
+    assertEqual(a.seen, 'rsc1,rsc4,load,loadend', 'its events');
+    assert(/json/.test(a.getResponseHeader('content-type')), 'its type');
+    assertEqual(now(file, 'json').response['é'], 1, 'as JSON');
+    assertEqual(now(file, 'arraybuffer').response.byteLength, 8, 'as bytes');
+    assertEqual(now(file, '', 'HEAD').responseText, '', 'HEAD has no body');
+    var slashes = file.split('\\').join('/');
+    assertEqual(now('file://' + (slashes[0] === '/' ? '' : '/') + slashes).responseText, '{"é":1}', 'a file: URL');
+    fs.unlinkSync(file);
+    assertEqual(now(file).status, 404, 'none there');
+    assertEqual(now('data:text/plain,x%20y').responseText, 'x y', 'data:');
+    var url = URL.createObjectURL(new Blob(['of a blob']));
+    assertEqual(now(url).responseText, 'of a blob', 'blob:');
+    URL.revokeObjectURL(url);
+    var threw = null;
+    try { now(url); } catch (e) { threw = e; }
+    assert(threw && threw.name === 'NetworkError', 'a revoked one throws from send()');
+    var late = new XMLHttpRequest();
+    late.timeout = 5;
+    threw = null;
+    try { late.open('GET', 'data:,x', false); } catch (e) { threw = e; }
+    assert(threw && threw.name === 'InvalidAccessError', 'no timeout');
+})();
 
 // --- state guards ---
 var guard = new XMLHttpRequest();
