@@ -106,6 +106,19 @@ std::string resolveBrokitPrefixMount(const std::string& path)
     return bestRewrite;
 }
 
+void renamePath(const std::string& from, const std::string& to, std::error_code& ec)
+{
+#ifdef _WIN32
+    // fs::rename lets Windows copy a file to another drive, and a folder, which
+    // it cannot copy, fails there with "access denied".
+    ec.clear();
+    if (!MoveFileExW(u8p(from).c_str(), u8p(to).c_str(), MOVEFILE_REPLACE_EXISTING))
+        ec.assign(static_cast<int>(GetLastError()), std::system_category());
+#else
+    fs::rename(u8p(from), u8p(to), ec);
+#endif
+}
+
 const char* fsErrorCode(const std::error_code& ec)
 {
     if (ec == std::errc::no_such_file_or_directory) return "ENOENT";
@@ -796,7 +809,7 @@ static bronze::Value js_renameSync(bronze::Value, std::span<const bronze::Value>
     if (auto r = fsRefusal(newResolved, FsAccess::Write, false); !r.empty()) return throwFsDenied(r, newResolved, false);
 
     std::error_code ec;
-    fs::rename(u8p(oldResolved), u8p(newResolved), ec);
+    renamePath(oldResolved, newResolved, ec);
     if (ec) {
         return throwFsError("rename", oldResolved.c_str(), ec);
     }

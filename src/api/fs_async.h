@@ -42,6 +42,10 @@ std::string resolveFsPathOnThread(const std::string& path, bool forCreate = fals
 void makeFsLink(const std::string& target, const std::string& resolvedTarget,
                 const std::string& linkPath, const std::string& type, std::error_code& ec);
 
+/// Moves a file or a folder, over a file that is there. Never from one drive to
+/// another: that is EXDEV on every system, as in Node, and the caller's to copy.
+void renamePath(const std::string& from, const std::string& to, std::error_code& ec);
+
 /// The Node error code (ENOENT, EBADF, ...) for a filesystem error.
 const char* fsErrorCode(const std::error_code& ec);
 

@@ -702,7 +702,7 @@ bronze::Value js_fs_async(bronze::Value, std::span<const bronze::Value> a)
         work = [from, to, copy]() -> Result {
             std::error_code ec;
             if (copy) fs::copy_file(u8p(from), u8p(to), fs::copy_options::overwrite_existing, ec);
-            else fs::rename(u8p(from), u8p(to), ec);
+            else renamePath(from, to, ec);
             if (ec) return errorFrom(copy ? "copyfile" : "rename", from, ec);
             return std::monostate{};
         };
