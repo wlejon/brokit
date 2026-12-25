@@ -1,4 +1,5 @@
 #include "api/child_process_internal.h"
+#include "api/fs_async.h"
 
 extern "C" void bronze_child_process_main();
 
@@ -442,7 +443,11 @@ static ExecResult runCommand(const std::string& command, const std::string& cwd,
         close(stderrPipe[1]);
 
         if (!cwd.empty()) {
-            if (chdir(cwd.c_str()) != 0) _exit(127);
+            if (chdir(cwd.c_str()) != 0) {
+                const int why = errno;
+                [[maybe_unused]] const ssize_t told = write(failPipe[1], &why, sizeof(why));
+                _exit(127);
+            }
         }
 
         // env REPLACES the child environment, so install it before exec.
@@ -589,7 +594,9 @@ ExecOptions parseOptions(std::span<const bronze::Value> a, size_t optIdx)
     const bronze::Value& val = a[optIdx];
 
     bronze::Value cwdV = ev::getProperty(val, "cwd");
+    // A folder is where fs finds it, so that a program can be run on what was just written there.
     if (ev::isString(cwdV)) opts.cwd = ev::toUtf8(cwdV);
+    if (!opts.cwd.empty()) opts.cwd = resolveFsPathOnThread(opts.cwd);
 
     bronze::Value encV = ev::getProperty(val, "encoding");
     if (ev::isString(encV)) opts.encoding = ev::toUtf8(encV);

@@ -186,6 +186,7 @@ var entries = fs.readdirSync(testDir);
 assert(Array.isArray(entries), 'readdirSync returns array');
 assert(entries.indexOf('hello.txt') !== -1, 'readdirSync contains hello.txt');
 assert(entries.indexOf('binary.dat') !== -1, 'readdirSync contains binary.dat');
+assertEqual(entries.join(), entries.slice().sort().join(), 'readdirSync lists by name, not in the order of the disk');
 assert(entries.indexOf('a') !== -1, 'readdirSync contains subdir a');
 
 // readdirSync with withFileTypes

@@ -4,6 +4,7 @@
 #include "api/fs_async.h"
 #include "api/object_builder.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -631,9 +632,13 @@ static bronze::Value js_readdirSync(bronze::Value, std::span<const bronze::Value
         return throwFsError("scandir", resolved.c_str(), ec);
     }
 
+    // In the order of their names' bytes, as Node has them, and not in the disk's.
+    std::vector<std::pair<std::string, fs::directory_entry>> entries;
+    for (auto& entry : iter) entries.emplace_back(u8s(entry.path().filename()), entry);
+    std::sort(entries.begin(), entries.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+
     ArrayBuilder items;
-    for (auto& entry : iter) {
-        std::string name = u8s(entry.path().filename());
+    for (auto& [name, entry] : entries) {
         if (withFileTypes) {
             ObjectBuilder dirent;
             dirent.set("name", ev::fromUtf8(name));

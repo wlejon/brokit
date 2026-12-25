@@ -151,5 +151,9 @@ if (isWin) {
 }
 assert(catResult.indexOf('hello from fs') !== -1, 'fs + child_process integration');
 
+// A folder that is not there is an error, not a program that ended with 127.
+const nowhere = cp.spawnSync(isWin ? 'cmd' : 'sh', [], { cwd: testDir + '/none-such' });
+assert(nowhere.error && nowhere.error.code === 'ENOENT' && nowhere.status === null, 'no such cwd');
+
 // Cleanup
 fs.rmSync(testDir, { recursive: true, force: true });

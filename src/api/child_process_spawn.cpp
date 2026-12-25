@@ -392,7 +392,11 @@ bronze::Value js_spawnAsync(bronze::Value, std::span<const bronze::Value> a)
             ::close(inPipe[0]);
         }
         if (!opts.cwd.empty()) {
-            if (chdir(opts.cwd.c_str()) != 0) _exit(127);
+            if (chdir(opts.cwd.c_str()) != 0) {
+                const int why = errno;
+                [[maybe_unused]] const ssize_t told = write(execPipe[1], &why, sizeof(why));
+                _exit(127);
+            }
         }
         if (!opts.stdoutFile.empty()) {
             int fd = open(opts.stdoutFile.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);

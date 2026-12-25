@@ -213,6 +213,9 @@ Result readDir(const std::string& path, bool withFileTypes)
             names.names.push_back(std::move(name));
         }
     }
+    // In the order of their names' bytes, as readdirSync has them.
+    std::sort(names.names.begin(), names.names.end());
+    std::sort(dirents.entries.begin(), dirents.entries.end(), [](const DirentOut& x, const DirentOut& y) { return x.name < y.name; });
     if (withFileTypes) return dirents;
     return names;
 }
