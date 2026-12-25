@@ -26,19 +26,14 @@ struct TlsConn {
 
 namespace {
 
-struct Multi {
-    CURLM* handle = nullptr;
-    ~Multi()
-    {
-        if (handle) curl_multi_cleanup(handle);
-    }
-};
+// Closed by tlsClose(), and by no destructor: at the end of the process that
+// would wait for curl's own threads, which Windows has ended by then.
+thread_local CURLM* g_multi = nullptr;
 
 CURLM* multi()
 {
-    static thread_local Multi m;
-    if (!m.handle) m.handle = curl_multi_init();
-    return m.handle;
+    if (!g_multi) g_multi = curl_multi_init();
+    return g_multi;
 }
 
 curl_socket_t openGiven(void* self, curlsocktype, struct curl_sockaddr*)
@@ -258,6 +253,12 @@ void tlsFree(NetHandle* h)
     curl_slist_free_all(t->connectTo);
     if (t->given != BROKIT_INVALID_SOCKET && !t->taken) brokit_closesocket(t->given);
     delete t;
+}
+
+void tlsClose()
+{
+    if (g_multi) curl_multi_cleanup(g_multi);
+    g_multi = nullptr;
 }
 
 void installNodeTlsNatives()

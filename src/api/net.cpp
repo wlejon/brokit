@@ -777,6 +777,9 @@ static bronze::Value js_net_tick(bronze::Value, std::span<const bronze::Value>)
                     int e = lastSockError();
 #ifdef _WIN32
                     if (e == WSAECONNRESET) continue;
+                    // One that is not bound (or whose bind failed) has nothing
+                    // to hear yet; elsewhere that is EAGAIN.
+                    if (e == WSAEINVAL) break;
 #endif
                     if (!errWouldBlock(e))
                         failHandle(h, "recvfrom failed: " + sockErrorString(e));
@@ -861,6 +864,7 @@ void uninstallNet()
         delete h;
     }
     g_handles.clear();
+    tlsClose();
 }
 
 } // namespace brokit::api

@@ -67,6 +67,12 @@ assertEqual(thrown(() => dgram.createSocket('udp5')).code, 'ERR_SOCKET_BAD_TYPE'
     second.bind(port, '127.0.0.1');
     const [err] = await once(second, 'error');
     assertEqual([err.code, err.syscall, err.port], ['EADDRINUSE', 'bind', port], 'a port in use');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    second.bind(0, '127.0.0.1');        // (It is still there, and can have another.)
+    await once(second, 'listening');
+    got = once(second, 'message');
+    heard.send('found', second.address().port, '127.0.0.1');
+    assertEqual((await got)[0].toString(), 'found', 'bound after all');
     const stop = new AbortController();
     const stopped = dgram.createSocket({ type: 'udp4', signal: stop.signal });
     stop.abort();

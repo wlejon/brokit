@@ -121,6 +121,7 @@ TlsState tlsConnect(NetHandle* h, std::string& message, std::string& code);
 int tlsSend(NetHandle* h, const uint8_t* data, size_t size); // sent; 0: not now; -1: error
 int tlsRecv(NetHandle* h, char* data, size_t size);          // got; 0: end; -1: error; -2: not now
 void tlsFree(NetHandle* h);                                  // closes the socket too
+void tlsClose();                                             // what this thread's handles shared, after the last of them
 
 // A handle for one, not connected yet, under the next id.
 NetHandle* newTcpHandle();
