@@ -201,7 +201,7 @@
             });
         }
         const text = message.text.replace(/\s+$/, '');
-        const when = message.date ? kit.formatDate(message.date).replace(/ [+-]\d{4}$/, '') : 'an earlier day';
+        const when = message.date ? kit.formatDate(message.date).replace(/ (\d+:\d+):\d+ [+-]\d{4}$/, ' at $1') : 'an earlier day';
         const quoted = 'On ' + when + ', ' + (wrote.name || wrote.address) + ' wrote:\n' + text.split('\n').map(function(l) {
             return l[0] === '>' ? '>' + l : l ? '> ' + l : '>';
         }).join('\n');

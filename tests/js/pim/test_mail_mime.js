@@ -96,6 +96,7 @@ const answer = mail.reply(m, { from: 'ann@example.com', text: 'Thanks!' });
 assertEqual(answer.subject, 'Re: Héllo again', 'an answer\'s subject');
 assertEqual(answer.to[0].address, 'zoe@example.com', 'whom it goes to');
 assertEqual(answer.references.join(), '<one@example.com>', 'what it answers');
+assert(/\n\nOn \w{3}, \d+ Mar 2026 at \d\d:\d\d, Zoë wrote:\n> /.test(answer.text), 'what it says of what is quoted: ' + answer.text.slice(0, 80));
 const parts = mail.splitReply(mail.parse(mail.build(answer).bytes).text);
 assertEqual(parts.reply.trim(), 'Thanks!', 'what is new in it');
 assert(parts.quoted.indexOf('Café au lait') > 0, 'and what is quoted');
