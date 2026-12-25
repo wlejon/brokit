@@ -211,6 +211,7 @@ set(BROKIT_API_SOURCES
     zlib.cpp
     archive_js.cpp
     net.cpp
+    net_connect.cpp
     net_wait.cpp
     net_js.cpp
     websocket_server_js.cpp

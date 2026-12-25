@@ -3,11 +3,12 @@
 // reads stop when nobody takes them, so pipe() keeps its pace both ways. TLS
 // sockets (node_tls.js) are these over a different way of connecting.
 //
-//   - server.listen() binds 127.0.0.1 unless a host is given: pass '0.0.0.0'
-//     (or an interface address) to expose a port.
+//   - server.listen() binds 127.0.0.1 unless a host is given: pass '0.0.0.0',
+//     '::' (IPv6 and IPv4 both) or an interface address to expose a port.
 //   - connect() resolves names before it returns (at once for addresses and
-//     localhost). What the host's access gate refuses is thrown, by connect()
-//     and by listen(); every other failure is an 'error' event.
+//     localhost), unless it is given a `lookup` of the program's own, and tries
+//     each address a name has. What the host's access gate refuses is thrown,
+//     by connect() and by listen(); every other failure is an 'error' event.
 //   - No named pipes or Unix sockets.
 
 (function() {
@@ -120,7 +121,24 @@
         this.remoteAddress = info.remoteAddress || undefined;
         this.remotePort = info.remotePort || undefined;
         this.remoteFamily = this.remoteAddress && family(this.remoteAddress);
+        if (info.attempted) this.autoSelectFamilyAttemptedAddresses = info.attempted;
     };
+
+    // Why no address could be connected to: the one's error, or all of them.
+    function unreached(failures) {
+        var errors = failures.map(function(f) {
+            var e = new Error('connect ' + (f.code || f.message) + ' ' + f.address + ':' + f.port);
+            if (f.code) e.code = f.code;
+            e.syscall = 'connect';
+            e.address = f.address;
+            e.port = f.port;
+            return e;
+        });
+        if (errors.length === 1) return errors[0];
+        var all = new AggregateError(errors);
+        all.code = errors[0].code;
+        return all;
+    }
 
     // From here on the socket is the native handle `id`.
     Socket.prototype._attach = function(id, alreadyOpen) {
@@ -158,8 +176,10 @@
             this.push(null);
             this.read(0);      // ('end' comes though nobody reads, if nothing is left)
         } else if (ev.type === 'error') {
-            var err = globalThis.__brokit_net_error(ev);
-            if (this.connecting && ev.code && !ev.name) {
+            var err = ev.failures ? unreached(ev.failures) : globalThis.__brokit_net_error(ev);
+            if (ev.failures) {
+                this._refreshInfo();
+            } else if (this.connecting && ev.code && !ev.name) {
                 err.syscall = 'connect';
                 err.address = this._host;
                 err.port = this._port;
@@ -267,21 +287,67 @@
         }
         this._port = port;
         this._host = String(options.host || '127.0.0.1');
+        if (options.localAddress !== undefined && options.localAddress !== null && !isIP(options.localAddress)) {
+            throw node.error(TypeError, 'ERR_INVALID_IP_ADDRESS', 'Invalid IP address: ' + options.localAddress);
+        }
         if (options.timeout) this.setTimeout(options.timeout);
         this.connecting = true;
-        var id;
-        try {
-            id = this._open(options);
-        } catch (e) {
-            this.connecting = false;
-            if (e.code === kDenied) throw e;
-            node.tick(function() { self.destroy(e); });
-            return this;
-        }
-        this._attach(id, false);
+        if (typeof options.lookup === 'function' && !isIP(this._host)) lookUp(this, options);
+        else begin(this, options);
         return this;
     };
-    Socket.prototype._open = function() { return globalThis.__brokit_net_tcp_connect(this._host, this._port); };
+    // `addresses`: what a lookup of the program's own gave.
+    function begin(sock, options, addresses) {
+        var id;
+        try {
+            id = sock._open(options, addresses);
+        } catch (e) {
+            sock.connecting = false;
+            if (e.code === kDenied && !addresses) throw e;
+            node.tick(function() { sock.destroy(e); });
+            return;
+        }
+        sock._attach(id, false);
+    }
+    function lookUp(sock, options) {
+        var only = options.family === 4 || options.family === 6 ? options.family : 0;
+        var all = !only && apartOf(options) > 0;
+        options.lookup(sock._host, { family: only, hints: options.hints || 0, all: all }, function(err, found, kind) {
+            if (sock.destroyed || !sock.connecting) return;
+            var list = err ? [] : Array.isArray(found) ? found : [{ address: found, family: kind }];
+            if (err) sock.emit('lookup', err, undefined, undefined, sock._host);
+            list.forEach(function(a) { sock.emit('lookup', null, a.address, a.family, sock._host); });
+            var wrong = list.filter(function(a) { return !isIP(a.address); })[0];
+            if (!err && wrong) err = node.error(TypeError, 'ERR_INVALID_IP_ADDRESS', 'Invalid IP address: ' + wrong.address);
+            if (!err && !list.length) {
+                err = node.error(Error, 'ENOTFOUND', 'getaddrinfo ENOTFOUND ' + sock._host);
+                err.syscall = 'getaddrinfo';
+                err.hostname = sock._host;
+            }
+            if (sock.destroyed) return;
+            if (err) node.tick(function() { sock.destroy(err); });
+            else begin(sock, options, list.map(function(a) { return a.address; }));
+        });
+    }
+
+    // How long each address of a name is given before the next is tried too;
+    // 0 when only the first is to be.
+    var autoSelect = true, autoSelectTimeout = 250;
+    function apartOf(options) {
+        var on = options.autoSelectFamily === undefined ? autoSelect : options.autoSelectFamily;
+        var ms = options.autoSelectFamilyAttemptTimeout;
+        return !on || options.localAddress ? 0 : ms === undefined ? autoSelectTimeout : Math.max(10, ms | 0);
+    }
+    Socket.prototype._open = function(options, addresses) {
+        var only = isIP(options.localAddress) || options.family;
+        try {
+            return globalThis.__brokit_net_tcp_connect(this._host, this._port, only === 4 || only === 6 ? only : 0, apartOf(options),
+                options.localAddress || undefined, options.localPort || 0, addresses && addresses.join(','));
+        } catch (e) {
+            if (e.code === 'ENOTFOUND') { e.syscall = 'getaddrinfo'; e.hostname = this._host; }
+            throw e;
+        }
+    };
 
     Socket.prototype.address = function() {
         this._refreshInfo();
@@ -348,12 +414,29 @@
     }
     node.inherits(Server, EventEmitter);
 
+    var kWhyNot = { EADDRINUSE: 'address already in use', EADDRNOTAVAIL: 'address not available', EACCES: 'permission denied' };
+
+    // What listen() failed with, as Node says it.
+    function notListening(e, host, port) {
+        host = host || '127.0.0.1';
+        if (e.code === 'ENOTFOUND') {
+            e.syscall = 'getaddrinfo';
+            e.hostname = host;
+            return e;
+        }
+        e.message = 'listen ' + (e.code ? e.code + ': ' : '') + (kWhyNot[e.code] || e.message) + ' ' + host + ':' + port;
+        e.syscall = 'listen';
+        e.address = host;
+        e.port = port;
+        return e;
+    }
+
     // listen(port[, host][, backlog][, cb]), listen(options[, cb])
     Server.prototype.listen = function() {
         var args = Array.prototype.slice.call(arguments), self = this;
         var cb = typeof args[args.length - 1] === 'function' ? args.pop() : undefined;
-        var port = args[0], host = typeof args[1] === 'string' ? args[1] : undefined, signal;
-        if (port !== null && typeof port === 'object') { host = port.host; signal = port.signal; port = port.path !== undefined && port.port === undefined ? port.path : port.port; }
+        var port = args[0], host = typeof args[1] === 'string' ? args[1] : undefined, signal, only6 = false;
+        if (port !== null && typeof port === 'object') { host = port.host; signal = port.signal; only6 = !!port.ipv6Only; port =port.path !== undefined && port.port === undefined ? port.path : port.port; }
         if (typeof port === 'string' && isNaN(port)) {
             throw node.error(Error, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', 'net: named pipes and Unix sockets are not supported');
         }
@@ -367,16 +450,10 @@
         if (cb) this.once('listening', cb);
 
         try {
-            // Native default is 127.0.0.1 (loopback) when host is omitted.
-            this._id = host === undefined || host === null
-                ? globalThis.__brokit_net_tcp_listen(port)
-                : globalThis.__brokit_net_tcp_listen(port, String(host));
+            this._id = globalThis.__brokit_net_tcp_listen(port, host === undefined || host === null ? undefined : String(host), only6);
         } catch (e) {
             if (e.code === kDenied) throw e;
-            e.syscall = 'listen';
-            e.address = host || '127.0.0.1';
-            e.port = port;
-            if (e.code) e.message = 'listen ' + e.code + ': ' + e.message;
+            notListening(e, host, port);
             node.tick(function() { self.emit('error', e); });
             return this;
         }
@@ -495,10 +572,19 @@
         isIP: isIP,
         isIPv4: isIPv4,
         isIPv6: isIPv6,
-        getDefaultAutoSelectFamily: function() { return false; },
-        setDefaultAutoSelectFamily: function() {}
+        getDefaultAutoSelectFamily: function() { return autoSelect; },
+        setDefaultAutoSelectFamily: function(on) {
+            if (typeof on !== 'boolean') throw node.badArg('value', 'boolean', on);
+            autoSelect = on;
+        },
+        getDefaultAutoSelectFamilyAttemptTimeout: function() { return autoSelectTimeout; },
+        setDefaultAutoSelectFamilyAttemptTimeout: function(ms) {
+            if (!(ms >= 1)) throw node.outOfRange('value', '>= 1', ms);
+            autoSelectTimeout = Math.max(10, Math.floor(ms));
+        }
     };
     Object.defineProperty(globalThis.__brokit_modules['net'], '__connectArgs', { value: connectArgs });
+    Object.defineProperty(globalThis.__brokit_modules['net'], '__notListening', { value: notListening });
 
     // In a worker of a cluster, listen() is the primary's to do: reading the
     // module sees to that. (It may be what is reading this one.)

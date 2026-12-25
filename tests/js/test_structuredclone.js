@@ -1,5 +1,27 @@
 // Test: structuredClone
 
+// A Blob and a File, here and through a MessagePort
+(function () {
+    var file = new File(['abc'], 'a.txt', { type: 'text/plain', lastModified: 5 });
+    function check(copy, how) {
+        assert(copy instanceof File && copy !== file, how + ': a File of its own');
+        assertEqual(copy.name, 'a.txt', how + ': name');
+        assertEqual(copy.type, 'text/plain', how + ': type');
+        assertEqual(copy.lastModified, 5, how + ': lastModified');
+        assertEqual(copy.size, 3, how + ': size');
+    }
+    check(structuredClone(file), 'structuredClone');
+    var blob = structuredClone(new Blob(['de']));
+    assert(blob instanceof Blob && !(blob instanceof File) && blob.size === 2, 'a Blob is a Blob');
+    var channel = new MessageChannel();
+    channel.port2.onmessage = function (e) { check(e.data.file, 'a MessagePort'); };
+    channel.port1.postMessage({ file: file });
+    var refused = null;
+    try { channel.port1.postMessage(new Response('x')); } catch (e) { refused = e; }
+    assert(refused && refused.name === 'DataCloneError', 'a Response is refused by a port');
+})();
+
+
 assert(typeof structuredClone === 'function', 'structuredClone exists');
 
 // --- Primitives ---

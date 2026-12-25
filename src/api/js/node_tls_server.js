@@ -502,7 +502,7 @@
     function needsSession(options) {
         var under = options.socket;
         return protocolsOf(options.ALPNProtocols).some(function(p) { return p !== 'http/1.1'; }) ||
-            !!options.minVersion || !!options.maxVersion || !!(under && (!(under instanceof net.Socket) || under instanceof SessionSocket));
+            !!options.minVersion || !!options.maxVersion || !!options.lookup || !!options.localAddress || !!options.family || !!(under && (!(under instanceof net.Socket) || under instanceof SessionSocket));
     }
 
     // tls.connect() with its arguments sorted out: options.host and .port are set.
@@ -519,7 +519,7 @@
             socket.emit('connect');
             if (!socket.destroyed) socket._greet();
         }
-        if (!under) under = net.connect({ host: socket._host, port: socket._port });
+        if (!under) under = net.connect(Object.assign({}, options, { host: socket._host, port: socket._port, path: undefined, timeout: undefined, signal: undefined }));
         socket._ride(under);
         if (under.connecting) {
             socket.connecting = socket.pending = true;

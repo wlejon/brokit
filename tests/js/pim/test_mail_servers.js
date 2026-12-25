@@ -120,7 +120,7 @@ function smtpServer(socket) {
     });
 }
 
-const listen = (server) => new Promise((resolve) => server.listen(0, () => resolve(server.address().port)));
+const listen = (server) => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
 const failure = (promise) => promise.then(() => null, (e) => e);
 
 async function imap(port) {

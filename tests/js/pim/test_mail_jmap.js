@@ -94,7 +94,7 @@ let finished = false;
 const watchdog = setTimeout(() => server.close(), 30000);
 const failure = (promise) => promise.then(() => null, (e) => e);
 (async () => {
-    await new Promise((resolve) => server.listen(0, resolve));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const url = 'http://127.0.0.1:' + server.address().port + '/session';
     const wrong = await failure(new mail.JmapClient({ url: url, auth: { accessToken: 'old' } }).connect());
     assertEqual(wrong && wrong.status, 401, 'an old token');

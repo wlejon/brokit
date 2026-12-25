@@ -138,7 +138,7 @@ let finished = false;
 const server = net.createServer(serve);
 const watchdog = setTimeout(() => server.close(), 30000);
 (async () => {
-    await new Promise((resolve) => server.listen(0, resolve));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     await pop3(server.address().port);
     await vectors();
     finished = true;

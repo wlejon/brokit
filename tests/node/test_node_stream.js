@@ -13,7 +13,7 @@ assert(!(new Readable() instanceof Writable), 'a Readable is not a Writable');
 
 let finished = false;
 // (The runner waits for sockets, not for timers.)
-const alive = require('net').createServer().listen(0);
+const alive = require('net').createServer().listen(0, '127.0.0.1');
 globalThis.__test_onDone = () => assert(finished, 'every part of the test ran');
 
 function collect() {

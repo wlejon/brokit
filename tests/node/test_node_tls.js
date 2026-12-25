@@ -11,14 +11,14 @@ const { text } = require('stream/consumers');
 
 let finished = false;
 // (The runner waits for sockets, not for timers.)
-const alive = net.createServer().listen(0);
+const alive = net.createServer().listen(0, '127.0.0.1');
 globalThis.__test_onDone = () => assert(finished, 'every part of the test ran');
 
 const once = (emitter, type) => new Promise((resolve, reject) => {
     emitter.once(type, (...args) => resolve(args));
     if (type !== 'error') emitter.once('error', reject);
 });
-const listening = (server) => new Promise((resolve) => server.listen(0, () => resolve(server.address().port)));
+const listening = (server) => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
 const closed = (server) => new Promise((resolve) => server.close(resolve));
 
 // ── A certificate ────────────────────────────────────────────────────────────

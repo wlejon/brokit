@@ -64,7 +64,7 @@ const server = http.createServer((req, res) => {
 let finished = false;
 const watchdog = setTimeout(() => server.close(), 30000);
 (async () => {
-    await new Promise((resolve) => server.listen(0, resolve));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const base = 'http://127.0.0.1:' + server.address().port;
     const client = new calendar.CardDavClient({ url: base + '/' });
     const [book] = await client.addressBooks();

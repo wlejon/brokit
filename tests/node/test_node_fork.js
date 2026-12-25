@@ -9,7 +9,7 @@ const cluster = require('cluster');
 
 let finished = false;
 // (The runner waits for sockets, not for timers.)
-const alive = net.createServer().listen(0);
+const alive = net.createServer().listen(0, '127.0.0.1');
 globalThis.__test_onDone = () => assert(finished, 'every part of the test ran');
 
 const dir = path.resolve('fork_scratch');
@@ -74,7 +74,7 @@ async function advanced() {
 async function handle() {
     const child = fork(echo, { silent: true });
     const server = net.createServer((socket) => child.send('yours', socket));
-    await new Promise((resolve) => server.listen(0, resolve));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const client = net.connect(server.address().port);
     let text = '';
     client.on('data', (d) => { text += d; });
@@ -91,7 +91,7 @@ async function handle() {
 
 const worker = program('worker', `
     const cluster = require('cluster');
-    require('net').createServer((s) => s.end(cluster.isWorker + ' ' + cluster.worker.id)).listen(0);
+    require('net').createServer((s) => s.end(cluster.isWorker + ' ' + cluster.worker.id)).listen(0, '127.0.0.1');
 `);
 
 async function workers() {

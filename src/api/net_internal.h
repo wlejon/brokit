@@ -6,6 +6,7 @@
 #include "api/object_builder.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <deque>
@@ -41,6 +42,14 @@ typedef int socket_t;
 
 namespace brokit::api {
 
+// An address that could not be connected to.
+struct NetFailure {
+    std::string address;
+    int port = 0;
+    std::string code;            // as Node names it; "" for one it has no name for
+    std::string message;
+};
+
 struct NetEvent {
     // Drain: the kernel has taken everything written, or the end after it.
     enum class Type { Accept, Connect, Data, End, Message, Drain, Close, Error };
@@ -54,9 +63,11 @@ struct NetEvent {
     bool hadError = false;       // Close
     std::string errorName;       // Error: "PermissionRevoked" when the grant was taken back
     std::string errorCode;       // Error: the refusal's code
+    std::vector<NetFailure> failures; // Error: a connection's, one for each address tried
 };
 
 struct TlsConn;
+struct NetDial;
 
 struct NetHandle {
     enum class Kind { TcpListener, TcpConn, Udp };
@@ -96,6 +107,11 @@ struct NetHandle {
 
     // A TLS client connection (node_tls.cpp): the socket is curl's then.
     TlsConn* tls = nullptr;
+
+    // While it connects (net_connect.cpp): the sockets on their way. fd is
+    // none until one is there.
+    NetDial* dial = nullptr;
+    std::vector<std::string> attempted; // "address:port" of each tried, when there were several
 };
 
 // TLS client connections, as TcpConn handles whose bytes go through curl.
@@ -114,6 +130,28 @@ NetHandle* findHandle(int id);
 void ensureSocketsInit();
 bool setNonBlocking(socket_t fd);
 std::unordered_map<int, NetHandle*>& netHandles();
+
+// What net.cpp and net_connect.cpp share.
+int lastSockError();
+bool errInProgress(int e);
+std::string sockErrorString(int e);
+const char* sockErrorCode(int e);   // as Node names it, or ""
+Value throwSockError(const std::string& message, const char* code);
+void describeAddr(const sockaddr* sa, socklen_t size, std::string& address, int& port);
+// host:port's addresses, to be freed; null, and why in `err`, when it has none.
+addrinfo* resolveAddresses(const std::string& host, int port, int family, int socktype, bool passive, std::string& err);
+void cacheLocalInfo(NetHandle* h);
+void cacheRemoteInfo(NetHandle* h);
+void failHandle(NetHandle* h, const std::string& message, const std::string& code = {}, std::vector<NetFailure> failures = {});
+void flushOutBuf(NetHandle* h);
+void sendAtOnce(socket_t fd);       // small writes do not wait to be put together
+
+// net_connect.cpp: a handle's `dial`. dialWait() adds the sockets on their
+// way and tells in how many ms the next address is due.
+void dialTick(NetHandle* h);
+double dialWait(const NetHandle* h, const std::function<void(socket_t)>& add);
+void dialFree(NetHandle* h);
+void installNetConnect();
 
 // The sockets of this thread's WebSocket clients (websocket.cpp): add(fd,
 // whether it has something to write) for each that is open. True when a tick

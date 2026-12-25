@@ -32,6 +32,7 @@
     // an object of that text. IndexedDB (indexeddb_codec.cpp) stores what
     // describe answers, and makes the object again with revive. A kind that is
     // cloned but not stored (ImageBitmap) is { name, is(value), clone(value) }.
+    // `clone` is what bronze's own clone asks (structuredclone.cpp).
     var platformTypes = [];
 
     Object.defineProperty(globalThis, '__brokitPlatformObjects', {
@@ -40,6 +41,7 @@
             register: function(type) {
                 platformTypes.push(type);
             },
+            clone: clonePlatform,
             describe: function(value) {
                 for (var i = 0; i < platformTypes.length; i++) {
                     if (!platformTypes[i].write || !platformTypes[i].is(value)) continue;
@@ -181,17 +183,10 @@
 
     // A platform object, or null for an object of the program's own.
     function clonePlatform(value) {
-        // File (checked before Blob since File extends Blob)
-        var File = classOf('File');
-        if (File && value instanceof File) {
-            return new File([value], value.name, {
-                type: value.type,
-                lastModified: value.lastModified,
-                webkitRelativePath: value.webkitRelativePath
-            });
-        }
-        var Blob = classOf('Blob');
-        if (Blob && value instanceof Blob) return new Blob([value], { type: value.type });
+        // A Blob or a File, which shares its bytes with the copy
+        // (`blobClone` is there once Blob is installed, after this.)
+        var blob = web && web.blobClone ? web.blobClone(value) : null;
+        if (blob) return blob;
 
         // One that some host class registered
         for (var i = 0; i < platformTypes.length; i++) {

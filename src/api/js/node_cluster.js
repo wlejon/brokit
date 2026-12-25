@@ -98,13 +98,12 @@
         };
 
         // A port the workers serve together.
-        function Port(key, port, host) {
+        function Port(key, port, host, only6) {
             var self = this;
             this.key = key;
             this.workers = [];
             this.turn = 0;
-            this.id = host === undefined || host === null ? globalThis.__brokit_net_tcp_listen(port)
-                : globalThis.__brokit_net_tcp_listen(port, String(host));
+            this.id = globalThis.__brokit_net_tcp_listen(port, host === undefined || host === null ? undefined : String(host), !!only6);
             globalThis.__brokit_net_pause(this.id, true);   // (its connections are the workers' to read)
             var info = globalThis.__brokit_net_info(this.id);
             this.address = { address: info.localAddress, family: info.localAddress.indexOf(':') >= 0 ? 'IPv6' : 'IPv4', port: info.localPort };
@@ -144,7 +143,7 @@
             var port = ports.get(message.key);
             if (!port) {
                 try {
-                    port = new Port(message.key, message.port, message.host);
+                    port = new Port(message.key, message.port, message.host, message.only6);
                 } catch (err) {
                     worker._talk.answer(message, { error: { code: err.code, message: err.message } });
                     return;
@@ -287,17 +286,15 @@
             this._closing = false;
             this._shared = key;
             servers.set(key, this);
-            talk.say({ act: 'listen', key: key, port: port, host: options.host }, function(reply) {
+            talk.say({ act: 'listen', key: key, port: port, host: options.host, only6: !!options.ipv6Only }, function(reply) {
                 if (self._shared !== key) return;       // (closed meanwhile)
                 if (reply.error) {
                     servers.delete(key);
                     self._shared = undefined;
                     self.listening = false;
-                    var err = node.error(Error, reply.error.code, reply.error.message);
-                    err.syscall = 'listen';
-                    err.address = options.host || '127.0.0.1';
-                    err.port = port;
-                    self.emit('error', err);
+                    var err = new Error(reply.error.message);
+                    if (reply.error.code) err.code = reply.error.code;
+                    self.emit('error', net.__notListening(err, options.host, port));
                     return;
                 }
                 self._address = reply.address;

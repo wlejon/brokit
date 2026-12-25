@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -25,9 +26,33 @@ namespace {
 inline constexpr uint32_t kBlobTag = 0x424C4F42u; // 'BLOB'
 inline constexpr uint32_t kFileTag = 0x46494C45u; // 'FILE'
 
+// A blob's bytes, which never change: every blob, snapshot and URL made of one
+// shares them, on any thread.
+class SharedBytes {
+public:
+    SharedBytes& operator=(std::vector<uint8_t>&& v) {
+        held_ = std::make_shared<const std::vector<uint8_t>>(std::move(v));
+        return *this;
+    }
+    template <class It>
+    void assign(It from, It to) { *this = std::vector<uint8_t>(from, to); }
+    operator const std::vector<uint8_t>&() const { return all(); }
+    const uint8_t* data() const { return all().data(); }
+    size_t size() const { return all().size(); }
+    auto begin() const { return all().begin(); }
+    auto end() const { return all().end(); }
+
+private:
+    const std::vector<uint8_t>& all() const {
+        static const std::vector<uint8_t> none;
+        return held_ ? *held_ : none;
+    }
+    std::shared_ptr<const std::vector<uint8_t>> held_;
+};
+
 struct BlobData {
     uint32_t tag = kBlobTag;
-    std::vector<uint8_t> bytes;
+    SharedBytes bytes;
     std::string type;
     // **A blob whose bytes are still on the disk** (`makeFileOnDisk`): a File a
     // host built for a dropped or picked file. Its `size` and `slice` need no
@@ -45,12 +70,11 @@ uint64_t blobSize(const BlobData* b) {
     return b->onDisk ? b->diskSize : static_cast<uint64_t>(b->bytes.size());
 }
 
-/// Read a disk-backed blob's bytes, once. A file that has gone or shrunk
-/// leaves what could be read (possibly nothing): the bytes are what the disk
-/// has, which is the most a later read can say.
-void ensureLoaded(BlobData* b) {
-    if (!b || !b->onDisk) return;
-    b->onDisk = false;
+/// The bytes of a disk-backed blob. A file that has gone or shrunk leaves what
+/// could be read (possibly nothing): the bytes are what the disk has, which is
+/// the most a later read can say.
+std::vector<uint8_t> readDisk(const BlobData* b) {
+    std::vector<uint8_t> out;
 #if defined(_WIN32)
     // The path is UTF-8, which fopen would read in the ANSI code page.
     std::FILE* f = _wfopen(
@@ -58,17 +82,25 @@ void ensureLoaded(BlobData* b) {
 #else
     std::FILE* f = std::fopen(b->diskPath.c_str(), "rb");
 #endif
-    if (!f) { b->bytes.clear(); return; }
-    b->bytes.resize(static_cast<size_t>(b->diskSize));
+    if (!f) return out;
+    out.resize(static_cast<size_t>(b->diskSize));
     size_t got = 0;
 #if defined(_WIN32)
     if (_fseeki64(f, static_cast<__int64>(b->diskOffset), SEEK_SET) == 0)
 #else
     if (fseeko(f, static_cast<off_t>(b->diskOffset), SEEK_SET) == 0)
 #endif
-        got = std::fread(b->bytes.data(), 1, b->bytes.size(), f);
+        got = std::fread(out.data(), 1, out.size(), f);
     std::fclose(f);
-    b->bytes.resize(got);
+    out.resize(got);
+    return out;
+}
+
+/// Reads a disk-backed blob's bytes into it, once.
+void ensureLoaded(BlobData* b) {
+    if (!b || !b->onDisk) return;
+    b->onDisk = false;
+    b->bytes = readDisk(b);
 }
 
 struct FileData {
@@ -324,6 +356,37 @@ bool fileFacts(Value val, FileFacts& out) {
     return true;
 }
 
+struct BlobSnapshot {
+    BlobData blob;
+    bool isFile = false;
+    FileFacts facts;
+};
+
+std::shared_ptr<const BlobSnapshot> blobSnapshot(Value val) {
+    const BlobData* b = getBlobData(val);
+    if (!b) return nullptr;
+    auto out = std::make_shared<BlobSnapshot>();
+    out->blob = *b;
+    out->isFile = fileFacts(val, out->facts);
+    return out;
+}
+
+Value blobOfSnapshot(const BlobSnapshot& from) {
+    if (!from.isFile) return g_blobClass.make(new BlobData(from.blob), blobDtor);
+    auto* f = new FileData();
+    f->blob = from.blob;
+    f->name = from.facts.name;
+    f->lastModified = from.facts.lastModified;
+    f->webkitRelativePath = from.facts.webkitRelativePath;
+    return g_fileClass.make(f, fileDtor);
+}
+
+void readBlobSnapshot(const BlobSnapshot& from, std::vector<uint8_t>& bytes, std::string& type) {
+    if (from.blob.onDisk) bytes = readDisk(&from.blob);
+    else bytes.assign(from.blob.bytes.begin(), from.blob.bytes.end());
+    type = from.blob.type;
+}
+
 Value makeBlob(std::span<const uint8_t> bytes, const std::string& type) {
     auto* b = new BlobData();
     b->bytes.assign(bytes.begin(), bytes.end());
@@ -371,6 +434,11 @@ void installBlob() {
     defineWebNative("blobBase64", blobBase64, 1);
     defineWebNative("fileFacts", fileFactsOf, 1);
     defineWebNative("postTask", postTask, 1);
+    // blobClone(value) -> a Blob or File like it, or null for what is none
+    defineWebNative("blobClone", [](Value, std::span<const Value> a) {
+        const auto held = blobSnapshot(argAt(a, 0));
+        return held ? blobOfSnapshot(*held) : ev::null();
+    }, 1);
 
     bronze::embed::runEntry(bronze_blob_main);
 

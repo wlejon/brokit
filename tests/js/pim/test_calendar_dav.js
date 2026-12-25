@@ -57,7 +57,7 @@ const server = http.createServer((req, res) => {
 let finished = false;
 const watchdog = setTimeout(() => server.close(), 20000);
 (async () => {
-    await new Promise((resolve) => server.listen(0, resolve));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const base = 'http://127.0.0.1:' + server.address().port;
     const client = new calendar.CalDavClient({ url: base + '/', auth: { user: 'ann', pass: 'secret' } });
     const calendars = await client.calendars();

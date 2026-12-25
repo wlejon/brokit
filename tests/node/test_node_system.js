@@ -12,7 +12,7 @@ const EventEmitter = require('events');
 const isWin = process.platform === 'win32';
 let finished = false;
 // (The runner waits for sockets, not for timers.)
-const alive = require('net').createServer().listen(0);
+const alive = require('net').createServer().listen(0, '127.0.0.1');
 globalThis.__test_onDone = () => assert(finished, 'the asynchronous part ran');
 function thrown(fn) { try { fn(); } catch (e) { return e; } return null; }
 const sh = (line) => isWin ? ['cmd', ['/c', line]] : ['sh', ['-c', line]];

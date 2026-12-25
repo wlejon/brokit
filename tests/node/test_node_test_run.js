@@ -7,7 +7,7 @@ const { run, mock } = require('node:test');
 
 let finished = false;
 // (The runner waits for sockets, not for timers: so do the files' processes.)
-const alive = net.createServer().listen(0);
+const alive = net.createServer().listen(0, '127.0.0.1');
 globalThis.__test_onDone = () => assert(finished, 'every part of the test ran');
 
 const dir = path.resolve('test_run_scratch');
@@ -17,7 +17,7 @@ function program(name, text) {
     const file = path.join(dir, name);
     fs.writeFileSync(file, `
         const test = require('node:test');
-        const alive = require('net').createServer().listen(0);
+        const alive = require('net').createServer().listen(0, '127.0.0.1');
         test.after(() => alive.close());
         ${text}`);
     return file;

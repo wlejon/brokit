@@ -5,7 +5,7 @@ const dns = require('dns');
 const net = require('net');
 
 let finished = false;
-const alive = net.createServer().listen(0);
+const alive = net.createServer().listen(0, '127.0.0.1');
 globalThis.__test_onDone = () => assert(finished, 'every part of the test ran');
 
 const name = (text) => Buffer.concat([...text.split('.').map((l) => Buffer.concat([Buffer.from([l.length]), Buffer.from(l)])), Buffer.from([0])]);

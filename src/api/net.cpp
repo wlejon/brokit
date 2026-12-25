@@ -13,15 +13,14 @@
 // read. A TLS client connection is a TcpConn whose bytes go through curl
 // (node_tls.cpp).
 //
+// How listeners and connections begin is net_connect.cpp's.
+//
 // Security default: listeners (TCP listen + UDP bind) bind 127.0.0.1 unless an
 // explicit host is passed. Exposing a port to the network requires opting in
 // with "0.0.0.0" / "::" / a concrete interface address.
 
 #include "api/net_internal.h"
 #include "api/node_natives.h"
-#ifndef _WIN32
-#include <poll.h>
-#endif
 
 namespace brokit::api {
 
@@ -75,8 +74,6 @@ NetHandle* findHandle(int id)
     return it == g_handles.end() ? nullptr : it->second;
 }
 
-namespace {
-
 int lastSockError()
 {
 #ifdef _WIN32
@@ -86,7 +83,7 @@ int lastSockError()
 #endif
 }
 
-bool errWouldBlock(int e)
+static bool errWouldBlock(int e)
 {
 #ifdef _WIN32
     return e == WSAEWOULDBLOCK;
@@ -187,8 +184,9 @@ void cacheRemoteInfo(NetHandle* h)
         describeAddr(reinterpret_cast<sockaddr*>(&ss), slen, h->remoteAddress, h->remotePort);
 }
 
-void hardClose(NetHandle* h)
+static void hardClose(NetHandle* h)
 {
+    dialFree(h);
     if (h->tls) {
         tlsFree(h);
     } else if (h->fd != BROKIT_INVALID_SOCKET) {
@@ -199,7 +197,7 @@ void hardClose(NetHandle* h)
     releaseHeldAccess(h->held);
 }
 
-void queueClose(NetHandle* h, bool hadError)
+static void queueClose(NetHandle* h, bool hadError)
 {
     NetEvent ev;
     ev.type = NetEvent::Type::Close;
@@ -207,7 +205,7 @@ void queueClose(NetHandle* h, bool hadError)
     h->events.push_back(std::move(ev));
 }
 
-void failHandle(NetHandle* h, const std::string& msg, const std::string& code = {})
+void failHandle(NetHandle* h, const std::string& msg, const std::string& code, std::vector<NetFailure> failures)
 {
     if (h->closed) return;
     h->errored = true;
@@ -215,6 +213,7 @@ void failHandle(NetHandle* h, const std::string& msg, const std::string& code = 
     ev.type = NetEvent::Type::Error;
     ev.message = msg;
     ev.errorCode = code;
+    ev.failures = std::move(failures);
     h->events.push_back(std::move(ev));
     hardClose(h);
     queueClose(h, true);
@@ -222,7 +221,7 @@ void failHandle(NetHandle* h, const std::string& msg, const std::string& code = 
 
 // The grant the socket was opened under was taken back: it errors with the
 // refusal (a PermissionRevoked for a revoked grant) and closes.
-void revokeHandle(int id, const std::string& refusal)
+static void revokeHandle(int id, const std::string& refusal)
 {
     NetHandle* h = findHandle(id);
     if (!h || h->closed) return;
@@ -237,8 +236,6 @@ void revokeHandle(int id, const std::string& refusal)
     queueClose(h, true);
 }
 
-} // namespace
-
 void holdNet(NetHandle* h, std::string subject)
 {
     h->accessSubject = subject;
@@ -247,10 +244,8 @@ void holdNet(NetHandle* h, std::string subject)
                               [id](const std::string& refusal) { revokeHandle(id, refusal); });
 }
 
-namespace {
-
 // data: string | ArrayBuffer | any TypedArray/DataView → bytes.
-bool valueToBytes(bronze::Value v, std::vector<uint8_t>& out)
+static bool valueToBytes(bronze::Value v, std::vector<uint8_t>& out)
 {
     if (ev::isString(v)) {
         std::string s = ev::toUtf8(v);
@@ -269,8 +264,8 @@ bool valueToBytes(bronze::Value v, std::vector<uint8_t>& out)
 }
 
 // Resolve host:port. family: AF_UNSPEC / AF_INET / AF_INET6.
-addrinfo* resolve(const std::string& host, int port, int family, int socktype,
-                  bool passive, std::string& err)
+addrinfo* resolveAddresses(const std::string& host, int port, int family, int socktype,
+                           bool passive, std::string& err)
 {
     addrinfo hints = {};
     hints.ai_family = family;
@@ -334,111 +329,6 @@ void flushOutBuf(NetHandle* h)
         ev.type = NetEvent::Type::Drain;
         h->events.push_back(std::move(ev));
     }
-}
-
-} // namespace
-
-// ---------------------------------------------------------------------------
-// __brokit_net_tcp_listen(port, host) → id (throws on failure)
-// ---------------------------------------------------------------------------
-static bronze::Value js_net_tcp_listen(bronze::Value, std::span<const bronze::Value> args)
-{
-    ensureSocketsInit();
-    if (args.empty()) return ev::throwTypeError("tcp_listen: port required");
-
-    ArgReader reader(args);
-    int port = reader.getInt(0, 0);
-    std::string host = reader.getString(1, "127.0.0.1");
-    // http.createServer and WebSocketServer listen through here too.
-    const std::string url = socketUrl("tcp-listen", host, port);
-    if (auto r = checkNetAccess(url); !r.empty())
-        return throwAccessError(r, kNetDeniedCode);
-
-    std::string err;
-    addrinfo* res = resolve(host, port, AF_UNSPEC, SOCK_STREAM, true, err);
-    if (!res) return ev::throwError("listen: " + err);
-
-    socket_t fd = ::socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-    if (fd == BROKIT_INVALID_SOCKET) {
-        std::string msg = sockErrorString(lastSockError());
-        freeaddrinfo(res);
-        return ev::throwError("listen: socket: " + msg);
-    }
-#ifndef _WIN32
-    int one = 1;
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&one),
-               sizeof(one));
-#endif
-    if (::bind(fd, res->ai_addr, static_cast<socklen_t>(res->ai_addrlen)) != 0 ||
-        ::listen(fd, 511) != 0) {
-        const int e = lastSockError();
-        freeaddrinfo(res);
-        brokit_closesocket(fd);
-        return throwSockError("listen " + host + ":" + std::to_string(port) + ": " + sockErrorString(e), sockErrorCode(e));
-    }
-    freeaddrinfo(res);
-    setNonBlocking(fd);
-
-    auto* h = new NetHandle();
-    h->kind = NetHandle::Kind::TcpListener;
-    h->id = g_nextId++;
-    h->fd = fd;
-    cacheLocalInfo(h);
-    g_handles[h->id] = h;
-    // Held under the port it got (port 0 asks for any).
-    holdNet(h, port == 0 && h->localPort ? socketUrl("tcp-listen", host, h->localPort) : url);
-    return ev::fromDouble(h->id);
-}
-
-// ---------------------------------------------------------------------------
-// __brokit_net_tcp_connect(host, port) → id (throws on immediate failure)
-// ---------------------------------------------------------------------------
-static bronze::Value js_net_tcp_connect(bronze::Value, std::span<const bronze::Value> args)
-{
-    ensureSocketsInit();
-    if (args.size() < 2) return ev::throwTypeError("tcp_connect: host and port required");
-
-    ArgReader reader(args);
-    std::string host = reader.getString(0, "");
-    int port = reader.getInt(1, 0);
-    const std::string url = socketUrl("tcp", host, port);
-    if (auto r = checkNetAccess(url); !r.empty())
-        return throwAccessError(r, kNetDeniedCode);
-
-    std::string err;
-    addrinfo* res = resolve(host, port, AF_UNSPEC, SOCK_STREAM, false, err);
-    if (!res) return throwSockError("getaddrinfo ENOTFOUND " + host, "ENOTFOUND");
-
-    socket_t fd = ::socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-    if (fd == BROKIT_INVALID_SOCKET) {
-        std::string msg = sockErrorString(lastSockError());
-        freeaddrinfo(res);
-        return ev::throwError("connect: socket: " + msg);
-    }
-    setNonBlocking(fd);
-
-    auto* h = newTcpHandle();
-    h->fd = fd;
-
-    int rc = ::connect(fd, res->ai_addr, static_cast<socklen_t>(res->ai_addrlen));
-    freeaddrinfo(res);
-    if (rc == 0) {
-        cacheLocalInfo(h);
-        cacheRemoteInfo(h);
-        NetEvent evNet;
-        evNet.type = NetEvent::Type::Connect;
-        h->events.push_back(std::move(evNet));
-    } else {
-        int e = lastSockError();
-        if (!errInProgress(e)) {
-            failHandle(h, "connect failed: " + sockErrorString(e), sockErrorCode(e));
-        } else {
-            h->connecting = true;
-        }
-    }
-    g_handles[h->id] = h;
-    if (!h->closed) holdNet(h, url);
-    return ev::fromDouble(h->id);
 }
 
 // ---------------------------------------------------------------------------
@@ -573,8 +463,8 @@ static bronze::Value js_net_udp_bind(bronze::Value, std::span<const bronze::Valu
         return throwAccessError(r, kNetDeniedCode);
 
     std::string err;
-    addrinfo* res = resolve(host, port, h->ipv6 ? AF_INET6 : AF_INET,
-                            SOCK_DGRAM, true, err);
+    addrinfo* res = resolveAddresses(host, port, h->ipv6 ? AF_INET6 : AF_INET,
+                                     SOCK_DGRAM, true, err);
     if (!res) return ev::throwError("udp bind: " + err);
 
     int rc = ::bind(h->fd, res->ai_addr, static_cast<socklen_t>(res->ai_addrlen));
@@ -611,8 +501,8 @@ static bronze::Value js_net_udp_send(bronze::Value, std::span<const bronze::Valu
     if (!h || h->kind != NetHandle::Kind::Udp || h->closed) return ev::fromBool(false);
 
     std::string err;
-    addrinfo* res = resolve(host, port, h->ipv6 ? AF_INET6 : AF_INET,
-                            SOCK_DGRAM, false, err);
+    addrinfo* res = resolveAddresses(host, port, h->ipv6 ? AF_INET6 : AF_INET,
+                                     SOCK_DGRAM, false, err);
     if (!res) {
         failHandle(h, "udp send resolve: " + err);
         return ev::fromBool(false);
@@ -646,7 +536,8 @@ static bronze::Value js_net_set_broadcast(bronze::Value, std::span<const bronze:
 }
 
 // ---------------------------------------------------------------------------
-// __brokit_net_info(id) → { localAddress, localPort, remoteAddress, remotePort }
+// __brokit_net_info(id) → { localAddress, localPort, remoteAddress, remotePort,
+// attempted? }: the last is each "address:port" tried, of a name with several
 // ---------------------------------------------------------------------------
 static bronze::Value js_net_info(bronze::Value, std::span<const bronze::Value> args)
 {
@@ -654,9 +545,14 @@ static bronze::Value js_net_info(bronze::Value, std::span<const bronze::Value> a
     ArgReader reader(args);
     NetHandle* h = findHandle(reader.getInt(0, 0));
     if (!h) return ev::null();
-    if (!h->closed && h->localAddress.empty()) cacheLocalInfo(h);
+    if (h->fd != BROKIT_INVALID_SOCKET && h->localAddress.empty()) cacheLocalInfo(h);
 
     ObjectBuilder obj;
+    if (!h->attempted.empty()) {
+        ArrayBuilder tried;
+        for (const std::string& a : h->attempted) tried.push(a);
+        obj.set("attempted", tried.build());
+    }
     obj.set("localAddress", h->localAddress);
     obj.set("localPort", static_cast<double>(h->localPort));
     obj.set("remoteAddress", h->remoteAddress);
@@ -719,6 +615,18 @@ static bronze::Value js_net_poll(bronze::Value, std::span<const bronze::Value> a
         obj.set("message", evNet.message);
         if (!evNet.errorName.empty()) obj.set("name", evNet.errorName);
         if (!evNet.errorCode.empty()) obj.set("code", evNet.errorCode);
+        if (!evNet.failures.empty()) {
+            ArrayBuilder list;
+            for (const NetFailure& f : evNet.failures) {
+                ObjectBuilder one;
+                one.set("address", f.address);
+                one.set("port", static_cast<double>(f.port));
+                one.set("code", f.code);
+                one.set("message", f.message);
+                list.push(one.build());
+            }
+            obj.set("failures", list.build());
+        }
         break;
     case NetEvent::Type::Close:
         obj.set("type", "close");
@@ -758,6 +666,7 @@ static bronze::Value js_net_tick(bronze::Value, std::span<const bronze::Value>)
                 socket_t cfd = ::accept(h->fd, reinterpret_cast<sockaddr*>(&ss), &slen);
                 if (cfd == BROKIT_INVALID_SOCKET) break;
                 setNonBlocking(cfd);
+                sendAtOnce(cfd);
 
                 auto* c = new NetHandle();
                 c->kind = NetHandle::Kind::TcpConn;
@@ -796,53 +705,8 @@ static bronze::Value js_net_tick(bronze::Value, std::span<const bronze::Value>)
                 flushOutBuf(h);
                 break;
             }
-            if (h->connecting) {
-                bool ready = false;
-                bool errFlag = false;
-#ifdef _WIN32
-                fd_set wfds, efds;
-                FD_ZERO(&wfds);
-                FD_ZERO(&efds);
-                FD_SET(h->fd, &wfds);
-                FD_SET(h->fd, &efds);
-                timeval tv = {0, 0};
-                int sel = ::select(0, nullptr, &wfds, &efds, &tv);
-                if (sel > 0) {
-                    ready = true;
-                    errFlag = FD_ISSET(h->fd, &efds) != 0;
-                }
-#else
-                pollfd pfd{};
-                pfd.fd = h->fd;
-                pfd.events = POLLOUT;
-                int pr = ::poll(&pfd, 1, 0);
-                if (pr > 0) {
-                    ready = true;
-                    errFlag = (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0;
-                }
-#endif
-                if (ready) {
-                    int soerr = 0;
-                    socklen_t elen = sizeof(soerr);
-                    getsockopt(h->fd, SOL_SOCKET, SO_ERROR,
-                               reinterpret_cast<char*>(&soerr), &elen);
-                    if (soerr == 0 && !errFlag) {
-                        h->connecting = false;
-                        cacheLocalInfo(h);
-                        cacheRemoteInfo(h);
-                        NetEvent evNet;
-                        evNet.type = NetEvent::Type::Connect;
-                        h->events.push_back(std::move(evNet));
-                        flushOutBuf(h);
-                    } else {
-#ifdef _WIN32
-                        if (!soerr) soerr = WSAECONNREFUSED;
-#else
-                        if (!soerr) soerr = ECONNREFUSED;
-#endif
-                        failHandle(h, "connect failed: " + sockErrorString(soerr), sockErrorCode(soerr));
-                    }
-                }
+            if (h->dial) {
+                dialTick(h);
                 break;
             }
 
@@ -967,8 +831,7 @@ static bronze::Value js_net_has_pending(bronze::Value, std::span<const bronze::V
 // ---------------------------------------------------------------------------
 void installNet()
 {
-    ev::registerFunction("__brokit_net_tcp_listen", js_net_tcp_listen);
-    ev::registerFunction("__brokit_net_tcp_connect", js_net_tcp_connect);
+    installNetConnect();
     ev::registerFunction("__brokit_net_write", js_net_write);
     ev::registerFunction("__brokit_net_end", js_net_end);
     ev::registerFunction("__brokit_net_half_open", js_net_half_open);

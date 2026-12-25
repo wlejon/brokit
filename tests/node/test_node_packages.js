@@ -7,7 +7,7 @@ const path = require('path');
 const util = require('util');
 
 let finished = false;
-const alive = net.createServer().listen(0);
+const alive = net.createServer().listen(0, '127.0.0.1');
 globalThis.__test_onDone = () => assert(finished, 'every part of the test ran');
 
 // ── Call sites, as depd asks for them ──

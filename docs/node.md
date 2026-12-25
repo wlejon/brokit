@@ -9,7 +9,7 @@ A host that installs brokit's groups itself calls `installNetJS()`, `installHttp
 | Module | Difference |
 |---|---|
 | **stream** | None known. `fs`, `net`, `http` and `tls` streams are built on it |
-| **net** | Servers bind `127.0.0.1` unless given a host. No named pipes or Unix sockets. `connect()` resolves the name before it returns. A listener or connection the host's access gate refuses is thrown, with `ERR_ACCESS_DENIED`; every other failure is an `'error'` event |
+| **net** | Servers bind `127.0.0.1` unless given a host, where Node takes every address of the machine: give `'0.0.0.0'`, or `'::'` for IPv6 and IPv4 both, to open one to the network. No named pipes or Unix sockets. `connect()` resolves the name before it returns, unless given a `lookup`. Where a name has several addresses, one that is slow goes on being tried beside the next, and the first to answer wins. Small writes always go at once: `setNoDelay()` and `setKeepAlive()` change nothing. A listener or connection the host's access gate refuses is thrown, with `ERR_ACCESS_DENIED`; every other failure is an `'error'` event |
 | **http** | HTTP/1.1. `request()` takes `decompress: true`, which asks for encodings and takes them off. An agent's `timeout` drops an idle connection when the next request would take it |
 | **https**, **tls** | Clients and servers, over the platform's TLS (Schannel on Windows, OpenSSL on Linux and macOS), with `SNICallback`, `addContext` and ALPN. `pfx` is not taken, and a session cannot be read out to be resumed by hand |
 | **http2** | Clients and servers, with the compatibility API and `allowHTTP1`. Priorities are read and not acted on |
@@ -28,7 +28,7 @@ A host that installs brokit's groups itself calls `installNetJS()`, `installHttp
 | **better-sqlite3** | Not a module of Node's: the npm package's API over the same SQLite, since its addon cannot be loaded. No `table()` and no `loadExtension()` |
 | **worker_threads** | Over the host's `Worker`; where it has none, `Worker` throws. No `resourceLimits`. `receiveMessageOnPort` throws `ERR_FEATURE_UNAVAILABLE_ON_PLATFORM` for the runtime's own ports |
 | **test** | `test`, `describe`, hooks, `mock` (functions, methods, timers and modules), a report on the console, and `run()`, without `watch` and `coverage`. `mock.module()` is for built-in modules and for files `require()` loads, not for what is compiled in by `import` |
-| **util** | `getCallSites()` has no script ids. `Error.prepareStackTrace` is called by `Error.captureStackTrace()`, not for a new `Error` |
+| **util** | `getCallSites()` has no script ids. `Error.prepareStackTrace` is called when the stack is taken, not when `stack` is first read |
 | **console**, **constants**, **punycode** | None known |
 | **v8** | `serialize`, `deserialize` and the heap's figures. No heap snapshots |
 

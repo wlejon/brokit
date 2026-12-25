@@ -4,11 +4,13 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "embed/embed.h"
 
@@ -340,9 +342,27 @@ bronze::Value makeFile(std::span<const uint8_t> bytes, const std::string& type, 
 /// `file` is not a File.
 bool setFileWebkitRelativePath(bronze::Value file, std::string_view path);
 
-/// The Blob behind a `blob:` URL minted by `URL.createObjectURL`, from the
-/// same registry `fetch('blob:...')` serves. Returns false for a URL that was
-/// never minted or has been revoked. Call after installURLObject().
+/// What a Blob or a File holds, off the JS heap and for any thread. It shares
+/// the bytes, and one still on the disk stays there.
+struct BlobSnapshot;
+/// Null for a value that is no Blob.
+std::shared_ptr<const BlobSnapshot> blobSnapshot(bronze::Value val);
+/// A new Blob, or File, of this realm that holds the same.
+bronze::Value blobOfSnapshot(const BlobSnapshot& from);
+/// A copy of its bytes, read from the disk if they are there, and its type.
+void readBlobSnapshot(const BlobSnapshot& from, std::vector<uint8_t>& bytes, std::string& type);
+
+/// What a `blob:` URL of `URL.createObjectURL` names, whichever realm or
+/// thread made it; null for one never made, revoked, or of a realm that has
+/// gone. From any thread.
+std::shared_ptr<const BlobSnapshot> objectURLSnapshot(const std::string& url);
+
+/// Ends the URLs made on this thread: what a host calls as a worker ends.
+void dropThreadObjectURLs();
+
+/// The Blob behind such a URL in this realm: the one it was made of, where it
+/// was made here. Returns false where objectURLSnapshot is null. Call after
+/// installURLObject().
 bool blobByObjectURL(const std::string& url, bronze::Value* outBlob);
 
 /// Host task poster hook for asynchronous deliveries (e.g. FileReader).

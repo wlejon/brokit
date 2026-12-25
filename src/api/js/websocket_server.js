@@ -480,9 +480,7 @@
         this._server.on('error', function(err) { self.emit('error', err); });
         this._server.on('close', function() { self.emit('close'); });
         this._server.on('listening', function() { self.emit('listening'); });
-        // net's listen() already defaults to 127.0.0.1 when host is omitted.
-        if (options.host === undefined) this._server.listen(options.port);
-        else this._server.listen(options.port, options.host);
+        this._server.listen(options.port, options.host === undefined ? '127.0.0.1' : options.host);
     }
     WebSocketServer.prototype = Object.create(EventEmitter.prototype);
     WebSocketServer.prototype.constructor = WebSocketServer;

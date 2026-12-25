@@ -11,7 +11,7 @@ const { text } = require('stream/consumers');
 
 let finished = false;
 // (The runner waits for sockets, not for timers.)
-const alive = net.createServer().listen(0);
+const alive = net.createServer().listen(0, '127.0.0.1');
 globalThis.__test_onDone = () => assert(finished, 'every part of the test ran');
 
 async function files(dir) {
@@ -41,7 +41,7 @@ async function files(dir) {
 
 async function sockets() {
     const server = net.createServer((s) => s.pipe(s));
-    await new Promise((resolve) => server.listen(0, resolve));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const client = net.connect(server.address().port);
     const big = Buffer.alloc(3 << 20, 'net ');
     client.end(big);
@@ -82,7 +82,7 @@ async function web() {
         }
     });
     server.on('connection', () => connections++);
-    await new Promise((resolve) => server.listen(0, resolve));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const port = server.address().port, agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
 
     const first = await ask({ port, agent });

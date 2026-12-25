@@ -93,7 +93,7 @@ const started = Date.now();
 const server = net.createServer(serve);
 const watchdog = setTimeout(() => server.close(), 60000);
 (async () => {
-    await new Promise((resolve) => server.listen(0, resolve));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     await run(server.address().port);
     finished = true;
 })().catch((e) => assert(false, 'failed: ' + (e && e.stack || e))).finally(() => {

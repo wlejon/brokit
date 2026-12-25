@@ -1,16 +1,33 @@
-// The blob: URLs of URL.createObjectURL.
+// The blob: URLs of URL.createObjectURL, over url_object.cpp's table of the
+// whole process's.
 (function() {
     'use strict';
 
     const web = globalThis.__brokit_web;
-    const { URL } = globalThis;
+    const { URL, crypto } = globalThis;
+    const held = web.blobUrls();
+    // The Blobs of the URLs made here: a URL gives back the very one.
     const blobs = new Map();
-    let counter = 0;
 
     function mint(blob) {
-        const url = 'blob:brokit/' + (++counter) + '-' + Date.now();
+        const url = 'blob:brokit/' + crypto.randomUUID();
+        web.blobUrlAdd(held, url, blob);
         blobs.set(url, blob);
         return url;
+    }
+
+    function drop(url) {
+        blobs.delete(url);
+        web.blobUrlDrop(url);
+    }
+
+    // The Blob of an object URL, or null (what fetch, image loading and such ask).
+    function blobAt(url) {
+        const blob = blobs.get(url);
+        if (blob === undefined) return web.blobUrlRead(url);
+        if (web.blobUrlKnown(url)) return blob;
+        blobs.delete(url);   // revoked from another realm
+        return null;
     }
 
     URL.createObjectURL = function createObjectURL(blob) {
@@ -20,11 +37,9 @@
     };
     URL.revokeObjectURL = function revokeObjectURL(url) {
         web.idl.needArgs(arguments, 1, 'URL.revokeObjectURL');
-        blobs.delete(`${url}`);
+        drop(`${url}`);
     };
 
-    // The Blob of an object URL, or null (what fetch, image loading and such ask).
-    const blobAt = (url) => blobs.get(url) || null;
     globalThis.__brokit_getBlobByURL = blobAt;
-    web.objectUrls = { mint, blobAt, drop: (url) => { blobs.delete(url); } };
+    web.objectUrls = { mint, blobAt, drop };
 })();

@@ -119,7 +119,16 @@ bool waitForNetEvents(double timeoutMs)
     }
 
     for (auto& [id, h] : handles) {
-        if (h->closed || h->fd == BROKIT_INVALID_SOCKET) continue;
+        if (h->closed) continue;
+        if (h->dial) {
+            const double due = dialWait(h, [&](socket_t fd) {
+                addFd(fd, wfds, hasWrite);
+                addFd(fd, efds, hasExcept);
+            });
+            timeoutMs = (std::min)(timeoutMs, due);
+            continue;
+        }
+        if (h->fd == BROKIT_INVALID_SOCKET) continue;
         switch (h->kind) {
         case NetHandle::Kind::TcpListener:
         case NetHandle::Kind::Udp:
@@ -129,14 +138,9 @@ bool waitForNetEvents(double timeoutMs)
             // (curl may hold decrypted bytes the socket no longer shows, and
             // the handshake waits on what only curl knows.)
             if (h->tls) timeoutMs = (std::min)(timeoutMs, h->connecting ? 5.0 : 20.0);
-            if (h->connecting && h->tls) break;
-            if (h->connecting) {
-                addFd(h->fd, wfds, hasWrite);
-                addFd(h->fd, efds, hasExcept);
-            } else {
-                if (!h->peerEof && !h->paused) addFd(h->fd, rfds, hasRead);
-                if (!h->outBuf.empty()) addFd(h->fd, wfds, hasWrite);
-            }
+            if (h->connecting) break;
+            if (!h->peerEof && !h->paused) addFd(h->fd, rfds, hasRead);
+            if (!h->outBuf.empty()) addFd(h->fd, wfds, hasWrite);
             break;
         }
     }
