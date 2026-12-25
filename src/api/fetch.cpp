@@ -5,6 +5,8 @@
 #include "api/object_builder.h"
 #include "embed/embed_unread_options.h"
 
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -65,6 +67,8 @@ struct FetchRequest {
     uint64_t held = 0;
     std::string revokedBy;
 
+    std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+
     ~FetchRequest() {
         releaseHeldAccess(held);
         if (easy) {
@@ -104,6 +108,44 @@ static std::string urlMountPath(const std::string& url) {
         }
     }
     return {};
+}
+
+std::atomic<void (*)(const FetchTiming&)> g_fetchObserver{nullptr};
+
+// Tells the observer of a request that is over. `easy` is its transfer, or
+// null for a local one.
+void reportFetch(const FetchRequest& req, CURL* easy) {
+    const auto observer = g_fetchObserver.load(std::memory_order_acquire);
+    if (!observer) return;
+    FetchTiming t;
+    t.url = req.url;
+    t.totalMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - req.started).count();
+    t.status = easy ? static_cast<int>(req.statusCode) : 200;
+    if (easy) {
+        auto ms = [easy](CURLINFO what) {
+            curl_off_t us = 0;
+            curl_easy_getinfo(easy, what, &us);
+            return static_cast<double>(us) / 1000.0;
+        };
+        t.lookupMs = ms(CURLINFO_NAMELOOKUP_TIME_T);
+        t.connectMs = ms(CURLINFO_CONNECT_TIME_T);
+        t.tlsMs = ms(CURLINFO_APPCONNECT_TIME_T);
+        t.requestMs = ms(CURLINFO_PRETRANSFER_TIME_T);
+        t.responseMs = ms(CURLINFO_STARTTRANSFER_TIME_T);
+        curl_off_t down = 0;
+        long headers = 0, version = 0;
+        curl_easy_getinfo(easy, CURLINFO_SIZE_DOWNLOAD_T, &down);
+        curl_easy_getinfo(easy, CURLINFO_HEADER_SIZE, &headers);
+        curl_easy_getinfo(easy, CURLINFO_HTTP_VERSION, &version);
+        t.transferred = static_cast<double>(down) + static_cast<double>(headers);
+        t.decoded = static_cast<double>(req.body.size());
+        t.protocol = version == CURL_HTTP_VERSION_2_0   ? "h2"
+                     : version == CURL_HTTP_VERSION_1_1 ? "http/1.1"
+                     : version == CURL_HTTP_VERSION_1_0 ? "http/1.0"
+                     : version == CURL_HTTP_VERSION_3   ? "h3"
+                                                        : "";
+    }
+    observer(t);
 }
 
 void removePending(FetchState& s, FetchRequest* req) {
@@ -395,6 +437,7 @@ static int settleLocalResponses(FetchState& s)
         }
         req->localResponse.reset();
         req->headersResolved = true;
+        if (!isDataUrl(req->url) && !isBlobUrl(req->url)) reportFetch(*req, nullptr);
         s.streams.erase(it);
         completed++;
     }
@@ -481,6 +524,8 @@ static bronze::Value js_fetch_tick(bronze::Value, std::span<const bronze::Value>
             curl_easy_getinfo(easy, CURLINFO_EFFECTIVE_URL, &effectiveUrl);
             if (effectiveUrl) req->url = effectiveUrl;
         }
+
+        reportFetch(*req, easy);
 
         // Clean up native resources and detach callbacks BEFORE invoking JS,
         // because promise resolution or stream callbacks may re-enter or abort.
@@ -797,6 +842,10 @@ void installFetch()
     bronze::embed::runEntry(bronze_fetch_helpers_main);
 }
 
+
+void setFetchObserver(void (*observer)(const FetchTiming&)) {
+    g_fetchObserver.store(observer, std::memory_order_release);
+}
 
 int settleLocalFetches() { return settleLocalResponses(g_fetchState); }
 

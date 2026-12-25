@@ -565,7 +565,7 @@
     // -----------------------------------------------------------------------
     var nativeFetch = globalThis.fetch;
 
-    globalThis.fetch = function(input, init) {
+    var directFetch = function(input, init) {
         var url, options;
 
         if (input instanceof Request) {
@@ -654,6 +654,18 @@
 
         return nativeFetch(url, options).then(wrapResponse);
     };
+
+    // A host may answer fetches itself (a service worker's): __intercept is
+    // called with the arguments and the fetch it stands in front of.
+    var outerFetch = function(input, init) {
+        var intercept = outerFetch.__intercept;
+        return typeof intercept === 'function'
+            ? intercept(input, init, directFetch) : directFetch(input, init);
+    };
+    Object.defineProperty(outerFetch, 'name', { value: 'fetch', configurable: true });
+    Object.defineProperty(outerFetch, '__intercept', { value: null, writable: true, enumerable: false });
+    Object.defineProperty(Request, '_fetch', { value: outerFetch });
+    globalThis.fetch = outerFetch;
 
     // Wrap native response object with proper Headers instance
     function wrapResponse(resp) {

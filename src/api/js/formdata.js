@@ -32,6 +32,15 @@
             var c = els[i];
             if (!c) continue;
             var tag = (c.tagName || '').toUpperCase();
+            // A form-associated custom element says itself what it submits.
+            var contribute = c[Symbol.for('brokit.formEntries')];
+            var own = typeof contribute === 'function' ? contribute.call(c) : null;
+            if (own) {
+                for (var e = 0; e < own.length; e++) {
+                    this._entries.push({ name: String(own[e].name), value: own[e].value });
+                }
+                continue;
+            }
             var name = c.name || c.getAttribute && c.getAttribute('name');
             if (!name) continue;
             if (c.disabled) continue;

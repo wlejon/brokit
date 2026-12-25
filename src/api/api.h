@@ -158,6 +158,20 @@ void installReadableStream();
 void installFetch();
 /// Tear down per-context fetch state. Cancels in-flight requests and frees curl handles.
 void uninstallFetch();
+/// What a finished fetch took, in ms. The phases count from its start and are
+/// 0 where there was none: a file has only a total, and a connection that was
+/// open already no lookup.
+struct FetchTiming {
+    std::string url;
+    double totalMs = 0;
+    double lookupMs = 0, connectMs = 0, tlsMs = 0;   // the end of each
+    double requestMs = 0, responseMs = 0;            // the request sent; the first byte
+    double transferred = 0, decoded = 0;             // bytes: on the wire, and of the body
+    int status = 0;
+    std::string protocol;                            // "http/1.1", "h2", ...
+};
+/// Called as each fetch of any thread finishes, on that thread. Null: nobody.
+void setFetchObserver(void (*observer)(const FetchTiming&));
 /// Settle the file:, data: and blob: fetches on this thread whose responses
 /// are already built, as the task that follows the current one. Runs no JS
 /// (settling only queues reaction jobs); returns how many it settled. A host
