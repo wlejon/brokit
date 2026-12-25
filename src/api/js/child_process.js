@@ -30,6 +30,8 @@
     function onWindows() { return globalThis.process && globalThis.process.platform === 'win32'; }
 
     function report(e) {
+        // A listener's own error is the program's, as any is.
+        if (typeof globalThis.reportError === 'function') { globalThis.reportError(e); return; }
         try { console.error('child_process: a listener threw:', e); } catch (e2) { /* no console */ }
     }
 

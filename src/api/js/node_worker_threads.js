@@ -173,7 +173,7 @@
         try {
             if (first.code !== undefined) {
                 var dir = process.cwd();
-                var require = function(spec) { return globalThis.__brokit_require_in(dir, spec); };
+                var require = node('module').createRequire(path.join(dir, '[worker eval]'));
                 var module = { exports: {} };
                 new Function('require', 'module', 'exports', '__filename', '__dirname', first.code)(require, module, module.exports, '[worker eval]', dir);
             } else {
@@ -226,6 +226,7 @@
             if (first.code === undefined) first.file = path.resolve(file);
         }
         first.threadId = this.threadId = ++lastId;
+        first.threadName = this.threadName = options.name === undefined ? 'WorkerThread' : String(options.name);
         first.workerData = options.workerData;
         first.environment = Array.from(environment);
         if (options.argv) first.argv = Array.from(options.argv);
@@ -294,6 +295,7 @@
         parentPort: parentPort,
         workerData: started ? started.workerData : null,
         threadId: started ? started.threadId : 0,
+        threadName: started ? started.threadName : '',
         resourceLimits: {},
         SHARE_ENV: SHARE_ENV,
         Worker: Worker,

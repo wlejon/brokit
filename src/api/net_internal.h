@@ -152,6 +152,7 @@ void dialTick(NetHandle* h);
 double dialWait(const NetHandle* h, const std::function<void(socket_t)>& add);
 void dialFree(NetHandle* h);
 void installNetConnect();
+void installNetUdp();   // net_udp.cpp
 
 // The sockets of this thread's WebSocket clients (websocket.cpp): add(fd,
 // whether it has something to write) for each that is open. True when a tick

@@ -65,7 +65,9 @@
                     this._emit('error', e);
                 } else {
                     // Last-resort: don't swallow silently.
-                    if (typeof console !== 'undefined' && globalThis.console.error) {
+                    if (typeof globalThis.reportError === 'function') {
+                        globalThis.reportError(e);
+                    } else if (typeof console !== 'undefined' && globalThis.console.error) {
                         console.error('FSWatcher listener threw:', e && e.message || e);
                     }
                 }

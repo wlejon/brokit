@@ -412,11 +412,13 @@ void installProcess() {
         return i == 0 ? ev::fromUtf8("bro") : ev::fromUtf8("");
     }));
 
-    process.set("version", ev::fromUtf8("v20.0.0"));
+    // The Node whose modules these are, which packages ask before they run.
+    process.set("version", ev::fromUtf8("v22.12.0"));
     {
         ObjectBuilder versions;
-        versions.set("node", ev::fromUtf8("20.0.0"));
-        versions.set("v8", ev::fromUtf8("0.0.0"));
+        versions.set("node", ev::fromUtf8("22.12.0"));
+        versions.set("v8", ev::fromUtf8("12.4.254.21-node.21"));
+        versions.set("modules", ev::fromUtf8("127"));
         versions.set("brokit", ev::fromUtf8("1.0.0"));
         process.set("versions", versions.get());
     }

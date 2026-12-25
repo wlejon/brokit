@@ -104,6 +104,12 @@ else()
     bronze_compile_js(node_fs            bronze_node_fs_main)
     bronze_compile_js(node_fs_streams    bronze_node_fs_streams_main)
     bronze_compile_js(node_process       bronze_node_process_main)
+    bronze_compile_js(node_process_events bronze_node_process_events_main)
+    bronze_compile_js(node_process_more  bronze_node_process_more_main)
+    bronze_compile_js(node_net_addresses bronze_node_net_addresses_main)
+    bronze_compile_js(node_inspector     bronze_node_inspector_main)
+    bronze_compile_js(node_domain        bronze_node_domain_main)
+    bronze_compile_js(node_repl          bronze_node_repl_main)
     bronze_compile_js(node_tty           bronze_node_tty_main)
     bronze_compile_js(node_readline      bronze_node_readline_main)
     bronze_compile_js(node_vm            bronze_node_vm_main)
@@ -145,6 +151,7 @@ endif()
 set(BROKIT_API_SOURCES
     host_proxy.cpp
     api.cpp
+    require.cpp
     access_policy.cpp
     console.cpp
     timers.cpp
@@ -212,6 +219,7 @@ set(BROKIT_API_SOURCES
     archive_js.cpp
     net.cpp
     net_connect.cpp
+    net_udp.cpp
     net_wait.cpp
     net_js.cpp
     websocket_server_js.cpp
@@ -226,6 +234,7 @@ set(BROKIT_API_SOURCES
     node_modules.cpp
     node_fs.cpp
     node_process.cpp
+    process_events.cpp
     node_vm.cpp
     vm_deadline.cpp
     node_tls.cpp

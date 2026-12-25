@@ -10,7 +10,14 @@
             throw err;
         }
         var args = Array.prototype.slice.call(arguments, 1);
-        queueMicrotask(function() { fn.apply(null, args); });
+        queueMicrotask(function() {
+            try {
+                fn.apply(null, args);
+            } catch (e) {
+                if (typeof globalThis.reportError !== 'function') throw e;
+                globalThis.reportError(e);
+            }
+        });
     };
 
     // process.hrtime([prev]) — [seconds, nanoseconds], relative to performance.now()
@@ -69,12 +76,26 @@
     var _maxListeners = 10;
     process._events = _events;
 
+    function keyOf(event) { return typeof event === 'symbol' ? event : String(event); }
+
+    // Signals, uncaught errors and rejected promises come from outside the
+    // program, and are only looked for while something listens for them
+    // (node_process_events.js).
+    var outside = /^(?:SIG[A-Z0-9]+|uncaughtException(?:Monitor)?|unhandledRejection|rejectionHandled)$/;
+    var system = null;
+    function listening(key, on) {
+        if (typeof key !== 'string' || !outside.test(key)) return;
+        if (!system && on) system = (globalThis.__brokit_modules || {}).__process_events || null;
+        if (system) system(key, on);
+    }
+
     process.addListener = function(event, listener) {
         if (typeof listener !== 'function') {
             throw new TypeError('The "listener" argument must be of type Function');
         }
-        var key = String(event);
+        var key = keyOf(event);
         if (!_events[key]) {
+            listening(key, true);
             _events[key] = [];
         }
         _events[key].push(listener);
@@ -86,8 +107,9 @@
         if (typeof listener !== 'function') {
             throw new TypeError('The "listener" argument must be of type Function');
         }
-        var key = String(event);
+        var key = keyOf(event);
         if (!_events[key]) {
+            listening(key, true);
             _events[key] = [];
         }
         _events[key].unshift(listener);
@@ -122,7 +144,7 @@
         if (typeof listener !== 'function') {
             throw new TypeError('The "listener" argument must be of type Function');
         }
-        var key = String(event);
+        var key = keyOf(event);
         var list = _events[key];
         if (!list) return process;
         for (var i = list.length - 1; i >= 0; i--) {
@@ -133,6 +155,7 @@
         }
         if (list.length === 0) {
             delete _events[key];
+            listening(key, false);
         }
         return process;
     };
@@ -140,16 +163,21 @@
 
     process.removeAllListeners = function(event) {
         if (event === undefined) {
+            var names = Object.keys(_events);
             _events = Object.create(null);
             process._events = _events;
+            names.forEach(function(key) { listening(key, false); });
         } else {
-            delete _events[String(event)];
+            var key = keyOf(event);
+            var had = _events[key];
+            delete _events[key];
+            if (had) listening(key, false);
         }
         return process;
     };
 
     process.emit = function(event) {
-        var key = String(event);
+        var key = keyOf(event);
         var list = _events[key];
         var args = Array.prototype.slice.call(arguments, 1);
         if (!list || list.length === 0) {
@@ -168,24 +196,24 @@
     };
 
     process.listeners = function(event) {
-        var list = _events[String(event)];
+        var list = _events[keyOf(event)];
         if (!list) return [];
         return list.map(function(fn) { return fn.listener || fn; });
     };
 
     process.rawListeners = function(event) {
-        var list = _events[String(event)];
+        var list = _events[keyOf(event)];
         if (!list) return [];
         return list.slice();
     };
 
     process.listenerCount = function(event) {
-        var list = _events[String(event)];
+        var list = _events[keyOf(event)];
         return list ? list.length : 0;
     };
 
     process.eventNames = function() {
-        return Object.keys(_events);
+        return Object.keys(_events).concat(Object.getOwnPropertySymbols(_events));
     };
 
     process.setMaxListeners = function(n) {
@@ -199,6 +227,7 @@
     globalThis.__brokit_process_reset = function() {
         _events = Object.create(null);
         process._events = _events;
+        if (system) system.reset();
     };
 
     process.getMaxListeners = function() {

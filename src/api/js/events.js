@@ -10,7 +10,11 @@
     var kRejection = Symbol.for('nodejs.rejection');
     var kCapture = Symbol('kCapture');
 
+    // What node_domain.js gives, once a program uses domains.
+    var domains = null;
+
     function EventEmitter(options) {
+        if (domains) domains.born(this);
         if (this._events === undefined || this._events === Object.getPrototypeOf(this)._events) {
             this._events = Object.create(null);
             this._eventsCount = 0;
@@ -233,19 +237,26 @@
 
         if (type === 'error') {
             if (events && events[kErrorMonitor]) this.emit.apply(this, [kErrorMonitor].concat(args));
-            if (!list || !list.length) throw unhandled(args[0]);
+            if (!list || !list.length) {
+                if (domains && this.domain && domains.error(this, args[0])) return false;
+                throw unhandled(args[0]);
+            }
         }
         if (!list || !list.length) return false;
 
         // Snapshot so listeners added/removed during emit don't disturb this
         // iteration (Node semantics).
         var handlers = list.length === 1 ? [list[0]] : list.slice();
+        // (Left only when they return: node_domain.js says why.)
+        var domain = domains ? this.domain : null;
+        if (domain) domain.enter();
         for (var i = 0; i < handlers.length; i++) {
             var result = handlers[i].apply(this, args);
             if (this[kCapture] && result && typeof result.then === 'function') {
                 watchResult(this, result, type, args);
             }
         }
+        if (domain) domain.exit();
         return true;
     };
 
@@ -325,6 +336,7 @@
     EventEmitter.captureRejectionSymbol = kRejection;
     EventEmitter.captureRejections = false;
     EventEmitter.usingDomains = false;
+    Object.defineProperty(EventEmitter, '__domains', { value: function(d) { domains = d; } });
     EventEmitter.init = function(options) { EventEmitter.call(this, options); };
     EventEmitter.listenerCount = function(emitter, type) {
         return typeof emitter.listenerCount === 'function' ? emitter.listenerCount(type)

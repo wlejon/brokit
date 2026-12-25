@@ -225,6 +225,22 @@ static TestResult runTestFile(const std::string& path) {
     bronze::embed::setGlobalFunction("__test_setAccessPolicy", 1, js_setAccessPolicy);
     bronze::embed::setGlobalFunction("__test_clearAccessPolicy", 0, js_clearAccessPolicy);
     bronze::embed::setGlobalFunction("__test_accessChanged", 0, js_accessChanged);
+    // __test_useEvaluator(on): require() compiles in the process, as it does
+    // in a host that sets an evaluator, and in place of building an image.
+    brokit::api::setRequireEvaluator({});
+    bronze::embed::setGlobalFunction("__test_useEvaluator", 1, [](bronze::Value, std::span<const bronze::Value> a) {
+        if (a.empty() || !bronze::embed::toBool(a[0])) {
+            brokit::api::setRequireEvaluator({});
+            return bronze::embed::undefined();
+        }
+        brokit::api::setRequireEvaluator([](const std::string& code, const std::string& file) {
+            bronze::eval::EvalOptions opts;
+            opts.filename = file;
+            opts.moduleRegistry = true;
+            return bronze::eval::evalScript(code, opts);
+        });
+        return bronze::embed::undefined();
+    });
     bronze::embed::setGlobalFunction("__test_heldAccessCount", 0, js_heldAccessCount);
     bronze::embed::setGlobalFunction("__test_accessLog", 0, js_accessLog);
 

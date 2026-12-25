@@ -58,6 +58,19 @@
     function WriteStream(fd) {
         if (!(this instanceof WriteStream)) return new WriteStream(fd);
         Output.call(this, fd);
+        // 'resize', once something listens for it.
+        var self = this;
+        this.on('newListener', function first(event) {
+            if (event !== 'resize') return;
+            self.removeListener('newListener', first);
+            var was = self.getWindowSize();
+            globalThis.process.on('SIGWINCH', function() {
+                var now = self.getWindowSize();
+                if (now[0] === was[0] && now[1] === was[1]) return;
+                was = now;
+                self.emit('resize');
+            });
+        });
     }
     node.inherits(WriteStream, Output);
 

@@ -135,6 +135,12 @@ void bronze_node_timers_main() { evaluatePolyfill("node_timers"); }
 void bronze_node_fs_main() { evaluatePolyfill("node_fs"); }
 void bronze_node_fs_streams_main() { evaluatePolyfill("node_fs_streams"); }
 void bronze_node_process_main() { evaluatePolyfill("node_process"); }
+void bronze_node_process_events_main() { evaluatePolyfill("node_process_events"); }
+void bronze_node_process_more_main() { evaluatePolyfill("node_process_more"); }
+void bronze_node_net_addresses_main() { evaluatePolyfill("node_net_addresses"); }
+void bronze_node_inspector_main() { evaluatePolyfill("node_inspector"); }
+void bronze_node_domain_main() { evaluatePolyfill("node_domain"); }
+void bronze_node_repl_main() { evaluatePolyfill("node_repl"); }
 void bronze_node_tty_main() { evaluatePolyfill("node_tty"); }
 void bronze_node_readline_main() { evaluatePolyfill("node_readline"); }
 void bronze_node_vm_main() { evaluatePolyfill("node_vm"); }

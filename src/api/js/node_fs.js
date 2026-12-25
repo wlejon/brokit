@@ -36,6 +36,20 @@
     fs.readlink = callbackOf(promises.readlink);
     fs.link = callbackOf(promises.link);
 
+    // ── The volume a path is on ──────────────────────────────────────────────
+
+    function StatFs(numbers, big) {
+        ['type', 'bsize', 'blocks', 'bfree', 'bavail', 'files', 'ffree'].forEach(function(name, i) {
+            this[name] = big ? BigInt(numbers[i]) : Number(numbers[i]);
+        }, this);
+    }
+    fs.StatFs = StatFs;
+    fs.statfsSync = function(path, options) {
+        return new StatFs(globalThis.__brokit_fs_statfs(toPath(path)), !!(options && options.bigint));
+    };
+    promises.statfs = function(path, options) { return attempt(function() { return fs.statfsSync(path, options); }); };
+    fs.statfs = callbackOf(promises.statfs);
+
     // ── Directories ──────────────────────────────────────────────────────────
 
     class Dir {

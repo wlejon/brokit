@@ -583,6 +583,7 @@
             autoSelectTimeout = Math.max(10, Math.floor(ms));
         }
     };
+    node.defer(globalThis.__brokit_modules['net'], 'BlockList SocketAddress', 'node_net_addresses');
     Object.defineProperty(globalThis.__brokit_modules['net'], '__connectArgs', { value: connectArgs });
     Object.defineProperty(globalThis.__brokit_modules['net'], '__notListening', { value: notListening });
 

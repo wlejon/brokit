@@ -187,6 +187,15 @@
         ENOTCONN: 57, ENOTEMPTY: 66, ENOTSOCK: 38, ENOTSUP: 45, ETIMEDOUT: 60
     };
     var texts = {
+        E2BIG: 'argument list too long', EADDRNOTAVAIL: 'address not available', EAGAIN: 'resource temporarily unavailable',
+        EBADF: 'bad file descriptor', EBUSY: 'resource busy or locked', ECANCELED: 'operation canceled',
+        ECONNABORTED: 'software caused connection abort', EFAULT: 'bad address in system call argument',
+        EHOSTUNREACH: 'host is unreachable', EINTR: 'interrupted system call', EIO: 'i/o error',
+        EISCONN: 'socket is already connected', ELOOP: 'too many symbolic links encountered', EMSGSIZE: 'message too long',
+        ENAMETOOLONG: 'name too long', ENETUNREACH: 'network is unreachable', ENOMEM: 'not enough memory',
+        ENOSPC: 'no space left on device', ENOSYS: 'function not implemented', ENOTCONN: 'socket is not connected',
+        ENOTSOCK: 'socket operation on non-socket', EROFS: 'read-only file system', ESRCH: 'no such process',
+        EXDEV: 'cross-device link not permitted',
         EACCES: 'permission denied', EADDRINUSE: 'address already in use', ECONNREFUSED: 'connection refused',
         ECONNRESET: 'connection reset by peer', EEXIST: 'file already exists', EINVAL: 'invalid argument',
         EISDIR: 'illegal operation on a directory', EMFILE: 'too many open files', ENOENT: 'no such file or directory',
@@ -213,7 +222,45 @@
             signal.addEventListener('abort', function() { resolve(); }, { once: true });
         });
     };
-    util.toUSVString = function(text) {
+    util._extend = function(target, source) {
+        if (source === null || typeof source !== 'object') return target;
+        return Object.assign(target, source);
+    };
+
+    // What differs, by the shortest way from one to the other: [1, what only
+    // `actual` has], [-1, what only `expected` has], [0, what both have].
+    util.diff = function(actual, expected) {
+        [['actual', actual], ['expected', expected]].forEach(function(a) {
+            if (typeof a[1] !== 'string' && !Array.isArray(a[1])) throw node.badArg(a[0], 'of type string or an instance of Array', a[1]);
+        });
+        var a = actual, b = expected, n = a.length, m = b.length, trace = [], best = { 1: 0 }, x, y, k, d;
+        search: for (d = 0; d <= n + m; d++) {
+            trace.push(Object.assign({}, best));
+            for (k = -d; k <= d; k += 2) {
+                x = k === -d || (k !== d && best[k - 1] < best[k + 1]) ? best[k + 1] : best[k - 1] + 1;
+                y = x - k;
+                while (x < n && y < m && a[x] === b[y]) { x++; y++; }
+                best[k] = x;
+                if (x >= n && y >= m) break search;
+            }
+        }
+        var out = [];
+        x = n;
+        y = m;
+        for (; d >= 0; d--) {
+            best = trace[d];
+            k = x - y;
+            var before = k === -d || (k !== d && best[k - 1] < best[k + 1]) ? k + 1 : k - 1;
+            var fromX = d === 0 ? 0 : best[before], fromY = d === 0 ? 0 : fromX - before;
+            while (x > fromX && y > fromY && a[x - 1] === b[y - 1]) { out.push([0, a[x - 1]]); x--; y--; }
+            if (d === 0) break;
+            if (x === fromX) out.push([-1, b[--y]]);
+            else out.push([1, a[--x]]);
+        }
+        return out.reverse();
+    };
+
+    util.toUSVString =function(text) {
         return String(text).replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '\ufffd');
     };
     util.isArray = Array.isArray;

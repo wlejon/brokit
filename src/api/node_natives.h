@@ -12,6 +12,7 @@ void deferNodeModule(const char* names, const char* files, const char* globals =
 void installAsyncContextNatives();   // async_context.cpp
 void installNodeFsNatives();         // node_fs.cpp
 void installNodeProcessNatives();    // node_process.cpp
+void installProcessEventNatives();   // process_events.cpp
 void installNodeVmNatives();         // node_vm.cpp
 void installNodeTlsNatives();        // node_tls.cpp
 void installNodeDnsNatives();        // node_dns.cpp
@@ -29,6 +30,10 @@ void resetDns();
 /// The program is reading process.stdin and it has not ended: part of what
 /// __brokit_net_has_pending answers (node_process.cpp).
 bool stdinHasPending();
+
+/// Tells process of the signals that have come, and of the rejections caught
+/// late, since it was last called. __brokit_net_tick calls it.
+void deliverProcessEvents();
 
 /// Every AsyncLocalStorage frame of this thread forgotten (resetPageState).
 void resetAsyncContext();

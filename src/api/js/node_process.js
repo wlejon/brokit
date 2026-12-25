@@ -101,9 +101,12 @@
 
     member('title', 'node');
     lazy('ppid', function() { return globalThis.__brokit_process_ppid(); });
-    member('release', { name: 'node', lts: false });
+    member('release', { name: 'node', lts: 'Jod' });
     member('config', { target_defaults: {}, variables: {} });
-    member('features', { inspector: false, debug: false, uv: true, ipv6: true, tls: true, typescript: 'transform' });
+    member('features', {
+        inspector: false, debug: false, uv: true, ipv6: true, tls_alpn: true, tls_sni: true, tls_ocsp: false, tls: true,
+        cached_builtins: true, require_module: true, typescript: 'transform'
+    });
     member('execArgv', []);
 
     if (globalThis.__brokit_process_ids) {

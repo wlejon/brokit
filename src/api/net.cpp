@@ -469,9 +469,12 @@ static bronze::Value js_net_udp_bind(bronze::Value, std::span<const bronze::Valu
 
     int rc = ::bind(h->fd, res->ai_addr, static_cast<socklen_t>(res->ai_addrlen));
     freeaddrinfo(res);
-    if (rc != 0)
-        return ev::throwError("udp bind " + host + ":" + std::to_string(port) + ": " +
-                              sockErrorString(lastSockError()));
+    if (rc != 0) {
+        const int e = lastSockError();
+        return throwSockError(std::string("bind ") + sockErrorCode(e) + " " + host + ":" + std::to_string(port) + " (" +
+                                  sockErrorString(e) + ")",
+                              sockErrorCode(e));
+    }
     cacheLocalInfo(h);
     releaseHeldAccess(h->held);
     holdNet(h, port == 0 && h->localPort ? socketUrl("udp-bind", host, h->localPort) : url);
@@ -643,6 +646,7 @@ static bronze::Value js_net_poll(bronze::Value, std::span<const bronze::Value> a
 // ---------------------------------------------------------------------------
 static bronze::Value js_net_tick(bronze::Value, std::span<const bronze::Value>)
 {
+    deliverProcessEvents();
     if (g_handles.empty()) return ev::fromDouble(0);
 
     // Snapshot ids — TcpListener::accept appends new connection ids so data
@@ -832,6 +836,7 @@ static bronze::Value js_net_has_pending(bronze::Value, std::span<const bronze::V
 void installNet()
 {
     installNetConnect();
+    installNetUdp();
     ev::registerFunction("__brokit_net_write", js_net_write);
     ev::registerFunction("__brokit_net_end", js_net_end);
     ev::registerFunction("__brokit_net_half_open", js_net_half_open);
