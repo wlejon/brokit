@@ -139,7 +139,14 @@ const char* const kSchema =
     " PRIMARY KEY(ix, key, pk)) WITHOUT ROWID;"
     "CREATE INDEX IF NOT EXISTS idx_pk ON idx(store, pk);";
 
+fs::path toPath(const std::string& utf8) { return fs::path(std::u8string(utf8.begin(), utf8.end())); }
+
 std::unique_ptr<Conn> connect(const std::string& path, bool create) {
+    if (create) {
+        std::error_code ec;
+        const fs::path parent = toPath(path).parent_path();
+        if (!parent.empty()) fs::create_directories(parent, ec);
+    }
     auto c = std::make_unique<Conn>();
     const int flags = SQLITE_OPEN_READWRITE | (create ? SQLITE_OPEN_CREATE : 0);
     const int rc = sqlite3_open_v2(path.c_str(), &c->h, flags, nullptr);
@@ -168,10 +175,18 @@ void setMeta(Conn& c, const std::string& name, const std::string& value) {
 
 thread_local std::string t_folder;
 thread_local bool t_folderSet = false;
+thread_local IndexedDBPathResolver t_folderResolver;
 
-fs::path toPath(const std::string& utf8) { return fs::path(std::u8string(utf8.begin(), utf8.end())); }
-
-std::string folderPath() { return t_folder.empty() ? std::string(".") : t_folder; }
+std::string resolvedHostFolder() {
+    if (t_folderResolver) {
+        if (std::string f = t_folderResolver(); !f.empty()) return f;
+    }
+    return t_folderSet ? t_folder : std::string();
+}
+std::string folderPath() {
+    const std::string f = resolvedHostFolder();
+    return f.empty() ? std::string(".") : f;
+}
 
 // A name is any string: percent-encoded, so that nothing in it is a separator
 // or a device, and with its capitals encoded too, since a file system may not
@@ -209,7 +224,7 @@ bool fileExists(const std::string& path) {
 // The databases of the folder the host set are the app's own storage, as its
 // localStorage is; in the working directory they are files like any other.
 void askAccess(const std::string& path) {
-    if (t_folderSet) return;
+    if (!resolvedHostFolder().empty()) return;
     if (const std::string r = fsRefusal(path, FsAccess::Write); !r.empty()) throwFsDenied(r, path);
 }
 
@@ -859,7 +874,7 @@ Value listDbs(Value, Args) {
         const std::string path(u.begin(), u.end());
         const std::string file = path.substr(path.rfind('/') + 1);
         if (!file.starts_with(kPrefix) || !file.ends_with(kSuffix)) continue;
-        if (!t_folderSet && !fsRefusal(path, FsAccess::Read).empty()) continue;
+        if (resolvedHostFolder().empty() && !fsRefusal(path, FsAccess::Read).empty()) continue;
         std::string name, schema;
         // One being made, or not a database, is not listed.
         const ev::CallResult r = ev::catchThrow([&]() -> Value {
@@ -961,6 +976,10 @@ void setIndexedDBPath(const std::string& path) {
     t_folderSet = !path.empty();
 }
 
+void setIndexedDBPathResolver(IndexedDBPathResolver resolver) {
+    t_folderResolver = std::move(resolver);
+}
+
 void cleanupIndexedDB() {
     std::vector<uint64_t> realms;
     for (const auto& [id, _] : t_local.kicks) realms.push_back(id);
@@ -971,6 +990,9 @@ void cleanupIndexedDB() {
     }
     t_local.kicks.clear();
     t_local.realms.clear();
+    t_folderResolver = nullptr;
+    t_folder.clear();
+    t_folderSet = false;
     idb::dropTurns();
 }
 

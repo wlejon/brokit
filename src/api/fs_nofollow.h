@@ -33,6 +33,7 @@ struct FdRead {
 FdRead readFdRange(int fd, bool hasOffset, uint64_t offset, bool hasLength, uint64_t length);
 
 /// Writes all of `data` to `fd`: 0, or the errno of the failed write.
+int writeFdAll(int fd, const char* data, size_t len);
 int writeFdAll(int fd, const std::string& data);
 
 }  // namespace brokit::api

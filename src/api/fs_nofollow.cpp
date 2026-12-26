@@ -130,16 +130,21 @@ FdRead readFdRange(int fd, bool hasOffset, uint64_t offset, bool hasLength, uint
     return r;
 }
 
-int writeFdAll(int fd, const std::string& data)
+int writeFdAll(int fd, const char* data, size_t len)
 {
     size_t done = 0;
-    while (done < data.size()) {
-        const ssize_t n = ::write(fd, data.data() + done, data.size() - done);
+    while (done < len) {
+        const ssize_t n = ::write(fd, data + done, len - done);
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) return errno;
         done += static_cast<size_t>(n);
     }
     return 0;
+}
+
+int writeFdAll(int fd, const std::string& data)
+{
+    return writeFdAll(fd, data.data(), data.size());
 }
 
 }  // namespace brokit::api

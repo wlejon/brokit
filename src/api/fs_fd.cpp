@@ -1,6 +1,7 @@
 #include "api/fs_async.h"
 #include "api/access_policy.h"
 #include "api/arg_reader.h"
+#include "api/fs_nofollow.h"
 #include "api/object_builder.h"
 
 #include <chrono>
@@ -30,13 +31,23 @@ namespace {
 fs::path u8p(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
 
 struct OpenFile {
-    enum class Op { None, Read, Write };
-    std::fstream stream;
+#ifdef _WIN32
+    HANDLE handle = INVALID_HANDLE_VALUE;
+#else
+    int osFd = -1;
+#endif
     std::string path;
     bool readable = true;
     bool writable = false;
     bool append = false;
-    Op lastOp = Op::None;
+
+    ~OpenFile() {
+#ifdef _WIN32
+        if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+#else
+        if (osFd >= 0) ::close(osFd);
+#endif
+    }
 };
 
 std::mutex g_fdMutex;
@@ -223,54 +234,93 @@ std::error_code utimesPath(const std::string& path, double atimeSec, double mtim
 #endif
 }
 
-bool flushFdForSync(int fd, std::string& path, bool& writable)
+#if !defined(_WIN32)
+void fillPosixStatFields(const struct stat& st, bool isLink, StatFields& out)
+{
+    out = StatFields{};
+    out.isFile = S_ISREG(st.st_mode);
+    out.isDir = S_ISDIR(st.st_mode);
+    out.isLink = isLink;
+    out.size = (out.isFile || out.isLink) ? static_cast<double>(st.st_size) : 0.0;
+    out.mode = static_cast<double>(st.st_mode & 07777);
+    auto tsToMs = [](const timespec& ts) -> double {
+        const auto d = std::chrono::seconds(ts.tv_sec) + std::chrono::nanoseconds(ts.tv_nsec);
+        return static_cast<double>(std::chrono::floor<std::chrono::milliseconds>(d).count());
+    };
+#if defined(__APPLE__)
+    out.atimeMs = tsToMs(st.st_atimespec);
+    out.mtimeMs = tsToMs(st.st_mtimespec);
+    out.ctimeMs = tsToMs(st.st_ctimespec);
+    out.birthtimeMs = tsToMs(st.st_birthtimespec);
+#else
+    out.atimeMs = tsToMs(st.st_atim);
+    out.mtimeMs = tsToMs(st.st_mtim);
+    out.ctimeMs = tsToMs(st.st_ctim);
+    out.birthtimeMs = out.ctimeMs;
+#endif
+}
+#endif
+
+bool statFd(int fd, StatFields& out, std::string& path, std::error_code& ec)
 {
     std::lock_guard<std::mutex> lock(g_fdMutex);
     OpenFile* file = lookupFd(fd);
     if (!file) return false;
-    file->stream.clear();
-    if (file->writable) file->stream.flush();
-    file->stream.clear();
     path = file->path;
-    writable = file->writable;
+    out = StatFields{};
+#ifdef _WIN32
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(file->handle, &info)) {
+        ec = std::error_code(static_cast<int>(GetLastError()), std::system_category());
+        return true;
+    }
+    out.isDir = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    out.isFile = !out.isDir;
+    out.isLink = (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    const uint64_t sz = (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+    out.size = out.isFile ? static_cast<double>(sz) : 0.0;
+    auto ftToMs = [](FILETIME ft) -> double {
+        uint64_t t = (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+        if (t < 116444736000000000ULL) return 0.0;
+        return static_cast<double>((t - 116444736000000000ULL) / 10000ULL);
+    };
+    out.atimeMs = ftToMs(info.ftLastAccessTime);
+    out.mtimeMs = ftToMs(info.ftLastWriteTime);
+    out.birthtimeMs = ftToMs(info.ftCreationTime);
+    out.ctimeMs = out.mtimeMs;
+    const bool ro = (info.dwFileAttributes & FILE_ATTRIBUTE_READONLY) != 0;
+    out.mode = static_cast<double>(0444 | (ro ? 0 : 0222) | (out.isDir ? 0111 : 0));
     return true;
+#else
+    struct stat st{};
+    if (::fstat(file->osFd, &st) != 0) {
+        ec = std::error_code(errno, std::generic_category());
+        return true;
+    }
+    fillPosixStatFields(st, S_ISLNK(st.st_mode), out);
+    return true;
+#endif
 }
 
-std::error_code syncPath(const std::string& path, bool dataOnly, bool writable)
+bool syncFd(int fd, bool dataOnly, std::error_code& ec)
 {
+    std::lock_guard<std::mutex> lock(g_fdMutex);
+    OpenFile* file = lookupFd(fd);
+    if (!file) return false;
 #ifdef _WIN32
     (void)dataOnly;
-    if (!writable) return {};
-    HANDLE h = CreateFileW(u8p(path).c_str(), GENERIC_WRITE,
-                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-        std::error_code ec(static_cast<int>(GetLastError()), std::system_category());
-        if (ec == std::errc::no_such_file_or_directory) return {};
-        return ec;
-    }
-    std::error_code ec;
-    if (!FlushFileBuffers(h)) ec = std::error_code(static_cast<int>(GetLastError()), std::system_category());
-    CloseHandle(h);
-    return ec;
+    if (!file->writable) return true;
+    if (!FlushFileBuffers(file->handle)) ec = std::error_code(static_cast<int>(GetLastError()), std::system_category());
+    return true;
 #else
-    (void)writable;
-    int h = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (h < 0) {
-        if (errno == ENOENT) return {};
-        return std::error_code(errno, std::generic_category());
-    }
-    int r;
 #if defined(__APPLE__)
     (void)dataOnly;
-    r = ::fsync(h);
+    const int r = ::fsync(file->osFd);
 #else
-    r = dataOnly ? ::fdatasync(h) : ::fsync(h);
+    const int r = dataOnly ? ::fdatasync(file->osFd) : ::fsync(file->osFd);
 #endif
-    std::error_code ec;
     if (r != 0) ec = std::error_code(errno, std::generic_category());
-    ::close(h);
-    return ec;
+    return true;
 #endif
 }
 
@@ -284,18 +334,45 @@ bool truncateFd(int fd, int64_t len, std::string& path, std::error_code& ec)
         ec = std::make_error_code(std::errc::invalid_argument);
         return true;
     }
-    file->stream.clear();
-    file->stream.flush();
-    file->stream.clear();
-    fs::resize_file(u8p(file->path), static_cast<uintmax_t>(len), ec);
-    if (!ec) {
-        file->stream.clear();
-        file->stream.seekg(0, std::ios::beg);
-        file->stream.seekp(0, std::ios::beg);
-        file->stream.clear();
-        file->lastOp = OpenFile::Op::None;
+#ifdef _WIN32
+    LARGE_INTEGER cur{}, target{};
+    LARGE_INTEGER zero{};
+    SetFilePointerEx(file->handle, zero, &cur, FILE_CURRENT);
+    target.QuadPart = len;
+    if (!SetFilePointerEx(file->handle, target, nullptr, FILE_BEGIN) || !SetEndOfFile(file->handle)) {
+        ec = std::error_code(static_cast<int>(GetLastError()), std::system_category());
+    }
+    SetFilePointerEx(file->handle, cur, nullptr, FILE_BEGIN);
+    return true;
+#else
+    if (::ftruncate(file->osFd, static_cast<off_t>(len)) != 0) {
+        ec = std::error_code(errno, std::generic_category());
     }
     return true;
+#endif
+}
+
+bool utimesFd(int fd, double atimeSec, double mtimeSec, bool& writableOut, std::error_code& ec)
+{
+    std::lock_guard<std::mutex> lock(g_fdMutex);
+    OpenFile* file = lookupFd(fd);
+    if (!file) return false;
+    writableOut = file->writable;
+    if (!file->writable) return true;
+#ifdef _WIN32
+    const FILETIME at = unixSecToFileTime(atimeSec);
+    const FILETIME mt = unixSecToFileTime(mtimeSec);
+    if (!SetFileTime(file->handle, nullptr, &at, &mt)) {
+        ec = std::error_code(static_cast<int>(GetLastError()), std::system_category());
+    }
+    return true;
+#else
+    const timespec times[2] = { unixSecToTimespec(atimeSec), unixSecToTimespec(mtimeSec) };
+    if (::futimens(file->osFd, times) != 0) {
+        ec = std::error_code(errno, std::generic_category());
+    }
+    return true;
+#endif
 }
 
 // openSync(path[, flags]) -> fd
@@ -309,37 +386,31 @@ static bronze::Value js_openSync(bronze::Value, std::span<const bronze::Value> a
         flags = ev::toUtf8(a[1]);
     }
 
-    std::ios::openmode mode = std::ios::binary;
     bool readable = false;
     bool writable = false;
     bool append = false;
     bool forCreate = false;
     bool excl = false;
+    bool trunc = false;
 
     if (flags == "r" || flags == "rs") {
-        mode |= std::ios::in;
         readable = true;
     } else if (flags == "r+" || flags == "rs+") {
-        mode |= std::ios::in | std::ios::out;
         readable = true;
         writable = true;
     } else if (flags == "w" || flags == "wx") {
-        mode |= std::ios::out | std::ios::trunc;
         writable = true;
         forCreate = true;
+        trunc = true;
         excl = (flags == "wx");
     } else if (flags == "w+" || flags == "wx+") {
-        mode |= std::ios::in | std::ios::out | std::ios::trunc;
         readable = true;
         writable = true;
         forCreate = true;
+        trunc = true;
         excl = (flags == "wx+");
     } else if (flags == "a" || flags == "ax" || flags == "a+" || flags == "ax+") {
-        mode |= std::ios::out | std::ios::app;
-        if (flags == "a+" || flags == "ax+") {
-            mode |= std::ios::in;
-            readable = true;
-        }
+        if (flags == "a+" || flags == "ax+") readable = true;
         writable = true;
         append = true;
         forCreate = true;
@@ -351,30 +422,52 @@ static bronze::Value js_openSync(bronze::Value, std::span<const bronze::Value> a
     std::string resolved = resolveFsPathOnThread(rawPath, forCreate);
     // Asked for what the descriptor can do, so every later read or write
     // through it was granted here.
+    std::string checkedPath;
     if (readable) {
-        if (auto r = fsRefusal(resolved, FsAccess::Read); !r.empty()) return throwFsDenied(r, resolved);
+        const FsCheck chk = fsCheck(resolved, FsAccess::Read);
+        if (!chk.refusal.empty()) return throwFsDenied(chk.refusal, resolved);
+        checkedPath = chk.resolved;
     }
     if (writable) {
-        if (auto r = fsRefusal(resolved, FsAccess::Write); !r.empty()) return throwFsDenied(r, resolved);
+        const FsCheck chk = fsCheck(resolved, FsAccess::Write);
+        if (!chk.refusal.empty()) return throwFsDenied(chk.refusal, resolved);
+        if (!chk.resolved.empty()) checkedPath = chk.resolved;
     }
-
-    std::error_code existsEc;
-    if (excl && fs::exists(u8p(resolved), existsEc)) {
-        return throwErrno("open", resolved.c_str(), "EEXIST",
-                          ("EEXIST: file already exists, open '" + resolved + "'").c_str());
-    }
-    if ((flags == "r+" || flags == "rs+") && !fs::exists(u8p(resolved), existsEc)) {
-        return throwErrno("open", resolved.c_str(), "ENOENT",
-                          ("ENOENT: no such file or directory, open '" + resolved + "'").c_str());
-    }
+    const std::string& openPath = checkedPath.empty() ? resolved : checkedPath;
 
     auto file = std::make_unique<OpenFile>();
-    file->stream.open(u8p(resolved), mode);
-    if (!file->stream.is_open()) {
-        return throwErrno("open", resolved.c_str(), "ENOENT",
-                          ("ENOENT: no such file or directory, open '" + resolved + "'").c_str());
+#ifdef _WIN32
+    DWORD access = 0;
+    if (readable) access |= GENERIC_READ;
+    if (writable) access |= append ? (FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTES) : GENERIC_WRITE;
+    DWORD disp = OPEN_EXISTING;
+    if (excl) disp = CREATE_NEW;
+    else if (trunc) disp = CREATE_ALWAYS;
+    else if (forCreate) disp = OPEN_ALWAYS;
+    HANDLE h = CreateFileW(u8p(openPath).c_str(), access,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, disp, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        std::error_code ec(static_cast<int>(GetLastError()), std::system_category());
+        return throwFsError("open", resolved.c_str(), ec);
     }
-    file->path = resolved;
+    file->handle = h;
+#else
+    int pflags = (readable && writable) ? O_RDWR : (writable ? O_WRONLY : O_RDONLY);
+    if (forCreate) pflags |= O_CREAT;
+    if (excl) pflags |= O_EXCL;
+    if (append) pflags |= O_APPEND;
+    if (trunc) pflags |= O_TRUNC;
+    const int osFd = !checkedPath.empty()
+                         ? openNoFollow(checkedPath, pflags, 0666)
+                         : ::open(openPath.c_str(), pflags | O_CLOEXEC, 0666);
+    if (osFd < 0) {
+        std::error_code ec(errno, std::generic_category());
+        return throwFsError("open", resolved.c_str(), ec);
+    }
+    file->osFd = osFd;
+#endif
+    file->path = openPath;
     file->readable = readable;
     file->writable = writable;
     file->append = append;
@@ -427,23 +520,36 @@ static bronze::Value js_readSync(bronze::Value, std::span<const bronze::Value> a
         return throwErrno("read", file->path.c_str(), "EBADF",
                           "EBADF: file descriptor is not open for reading, read");
     }
+    if (length == 0) return ev::fromDouble(0.0);
 
-    file->stream.clear();
+#ifdef _WIN32
     if (seek) {
-        file->stream.seekg(static_cast<std::streamoff>(position), std::ios::beg);
-    } else if (file->lastOp == OpenFile::Op::Write) {
-        file->stream.seekg(file->stream.tellp());
+        LARGE_INTEGER target{};
+        target.QuadPart = position;
+        if (!SetFilePointerEx(file->handle, target, nullptr, FILE_BEGIN)) {
+            return throwFsError("read", file->path.c_str(),
+                                std::error_code(static_cast<int>(GetLastError()), std::system_category()));
+        }
     }
-    if (!file->stream) {
-        return throwErrno("read", file->path.c_str(), "EINVAL", "EINVAL: invalid position, read");
+    DWORD got = 0;
+    const DWORD want = static_cast<DWORD>(std::min<int64_t>(length, 0x7fffffff));
+    const BOOL ok = ReadFile(file->handle, base + offset, want, &got, nullptr);
+    const DWORD err = ok ? 0 : GetLastError();
+    if (!ok && err != ERROR_HANDLE_EOF) {
+        return throwFsError("read", file->path.c_str(), std::error_code(static_cast<int>(err), std::system_category()));
     }
-
-    file->stream.read(reinterpret_cast<char*>(base + offset),
-                      static_cast<std::streamsize>(length));
-    std::streamsize got = file->stream.gcount();
-    file->stream.clear();
-    file->lastOp = OpenFile::Op::Read;
     return ev::fromDouble(static_cast<double>(got));
+#else
+    if (seek && ::lseek(file->osFd, static_cast<off_t>(position), SEEK_SET) == static_cast<off_t>(-1)) {
+        return throwFsError("read", file->path.c_str(), std::error_code(errno, std::generic_category()));
+    }
+    ssize_t got = -1;
+    do {
+        got = ::read(file->osFd, base + offset, static_cast<size_t>(length));
+    } while (got < 0 && errno == EINTR);
+    if (got < 0) return throwFsError("read", file->path.c_str(), std::error_code(errno, std::generic_category()));
+    return ev::fromDouble(static_cast<double>(got));
+#endif
 }
 
 // writeSync(fd, buffer, offset, length[, position]) -> bytes written
@@ -488,20 +594,42 @@ static bronze::Value js_writeSync(bronze::Value, std::span<const bronze::Value> 
         return throwErrno("write", file->path.c_str(), "EBADF",
                           "EBADF: file descriptor is not open for writing, write");
     }
+    if (length == 0) return ev::fromDouble(0.0);
 
-    file->stream.clear();
+#ifdef _WIN32
     if (seek && !file->append) {
-        file->stream.seekp(static_cast<std::streamoff>(position), std::ios::beg);
-    } else if (!file->append && file->lastOp == OpenFile::Op::Read) {
-        file->stream.seekp(file->stream.tellg());
+        LARGE_INTEGER target{};
+        target.QuadPart = position;
+        if (!SetFilePointerEx(file->handle, target, nullptr, FILE_BEGIN)) {
+            return throwFsError("write", file->path.c_str(),
+                                std::error_code(static_cast<int>(GetLastError()), std::system_category()));
+        }
     }
-    file->stream.write(reinterpret_cast<const char*>(base + offset),
-                       static_cast<std::streamsize>(length));
-    if (!file->stream) {
-        return throwErrno("write", file->path.c_str(), "EIO", "EIO: write failed");
+    size_t done = 0;
+    while (done < static_cast<size_t>(length)) {
+        DWORD wrote = 0;
+        const DWORD chunk = static_cast<DWORD>(std::min<size_t>(static_cast<size_t>(length) - done, 0x7fffffff));
+        if (!WriteFile(file->handle, base + offset + done, chunk, &wrote, nullptr)) {
+            const DWORD err = GetLastError();
+            return throwFsError("write", file->path.c_str(), std::error_code(static_cast<int>(err), std::system_category()));
+        }
+        done += wrote;
     }
-    file->lastOp = OpenFile::Op::Write;
-    return ev::fromDouble(static_cast<double>(length));
+    return ev::fromDouble(static_cast<double>(done));
+#else
+    if (seek && !file->append &&
+        ::lseek(file->osFd, static_cast<off_t>(position), SEEK_SET) == static_cast<off_t>(-1)) {
+        return throwFsError("write", file->path.c_str(), std::error_code(errno, std::generic_category()));
+    }
+    size_t done = 0;
+    while (done < static_cast<size_t>(length)) {
+        const ssize_t n = ::write(file->osFd, base + offset + done, static_cast<size_t>(length) - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return throwFsError("write", file->path.c_str(), std::error_code(errno, std::generic_category()));
+        done += static_cast<size_t>(n);
+    }
+    return ev::fromDouble(static_cast<double>(done));
+#endif
 }
 
 // fstatSync(fd) -> { size, mtimeMs, atimeMs, ... }
@@ -510,17 +638,13 @@ static bronze::Value js_fstatSync(bronze::Value, std::span<const bronze::Value> 
     if (a.empty()) return ev::throwTypeError("fstatSync: fd required");
     int32_t fd = i32At(a, 0);
 
+    StatFields sf;
     std::string path;
-    bool writable = false;
-    if (!flushFdForSync(fd, path, writable)) {
+    std::error_code ec;
+    if (!statFd(fd, sf, path, ec)) {
         return throwErrno("fstat", nullptr, "EBADF", "EBADF: bad file descriptor, fstat");
     }
-
-    StatFields sf;
-    std::error_code ec;
-    if (!statPathFields(path, /*follow=*/true, sf, ec)) {
-        return throwFsError("fstat", path.c_str(), ec);
-    }
+    if (ec) return throwFsError("fstat", path.c_str(), ec);
     return statFieldsToJs(sf);
 }
 
@@ -535,7 +659,6 @@ static bronze::Value js_closeSync(bronze::Value, std::span<const bronze::Value> 
     if (it == g_fds.end()) {
         return throwErrno("close", nullptr, "EBADF", "EBADF: bad file descriptor, close");
     }
-    it->second->stream.close();
     g_fds.erase(it);
     return ev::undefined();
 }
@@ -546,12 +669,10 @@ static bronze::Value js_fsyncSync(bronze::Value, std::span<const bronze::Value> 
     int32_t fd = a.empty() ? -1 : i32At(a, 0);
     const bool dataOnly = a.size() >= 2 && ev::isBool(a[1]) && ev::toBool(a[1]);
     const char* syscall = dataOnly ? "fdatasync" : "fsync";
-    std::string path;
-    bool writable = false;
-    if (!flushFdForSync(fd, path, writable)) {
+    std::error_code ec;
+    if (!syncFd(fd, dataOnly, ec)) {
         return throwErrno(syscall, nullptr, "EBADF", (std::string("EBADF: bad file descriptor, ") + syscall).c_str());
     }
-    std::error_code ec = syncPath(path, dataOnly, writable);
     if (ec) return throwFsError(syscall, nullptr, ec);
     return ev::undefined();
 }
@@ -582,15 +703,14 @@ static bronze::Value js_futimesSync(bronze::Value, std::span<const bronze::Value
     if (!std::isfinite(atimeSec) || !std::isfinite(mtimeSec)) {
         return ev::throwTypeError("futimesSync: atime and mtime must be finite numbers");
     }
-    std::string path;
-    bool writable = false;
-    if (!flushFdForSync(fd, path, writable)) {
+    bool writable = true;
+    std::error_code ec;
+    if (!utimesFd(fd, atimeSec, mtimeSec, writable, ec)) {
         return throwErrno("futime", nullptr, "EBADF", "EBADF: bad file descriptor, futime");
     }
     if (!writable) {
         return throwErrno("futime", nullptr, "EACCES", "EACCES: file descriptor is not writable, futime");
     }
-    std::error_code ec = utimesPath(path, atimeSec, mtimeSec, /*follow=*/true);
     if (ec) return throwFsError("futime", nullptr, ec);
     return ev::undefined();
 }

@@ -73,20 +73,13 @@ bronze::Value statFieldsToJs(const StatFields& s);
 /// (lutimes), operates on a symlink itself without following it.
 std::error_code utimesPath(const std::string& path, double atimeSec, double mtimeSec, bool follow);
 
-/// fsync's first half, on the JS thread: push what an open fd (openSync)
-/// buffered to the OS and give the path it names and whether it was opened
-/// for writing. False for a descriptor that is not open.
-bool flushFdForSync(int fd, std::string& path, bool& writable);
-
-/// fsync's second half, on any thread: flush the file's data (and, unless
-/// `dataOnly`, its metadata) to the disk. fsync / fdatasync on POSIX,
-/// FlushFileBuffers on Windows. A file gone since it was opened answers no
-/// error: what the stream held reached the OS at flushFdForSync.
-std::error_code syncPath(const std::string& path, bool dataOnly, bool writable);
-
-/// Resize an open writable file descriptor to `len` bytes. Returns false if
-/// `fd` is not an open writable descriptor (leaving `ec` clear -> EBADF).
+/// Operate directly on an open OS descriptor from openSync without reopening
+/// or resolving its path (immune to post-open unlink/symlink swaps).
+/// Each returns false if `fd` is not open (leaving `ec` clear -> EBADF).
+bool statFd(int fd, StatFields& out, std::string& path, std::error_code& ec);
+bool syncFd(int fd, bool dataOnly, std::error_code& ec);
 bool truncateFd(int fd, int64_t len, std::string& path, std::error_code& ec);
+bool utimesFd(int fd, double atimeSec, double mtimeSec, bool& writableOut, std::error_code& ec);
 
 /// mkdtemp: create `prefix` + six random characters as a directory (mode
 /// 0700 on POSIX), retrying a name that exists. `resolvedPrefix` is the

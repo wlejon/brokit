@@ -209,6 +209,10 @@ void installIndexedDB();
 void installIndexedDBJS();
 /// The folder this thread's databases are in.
 void setIndexedDBPath(const std::string& path);
+/// Dynamic per-realm/compartment folder resolver on this thread (overrides
+/// setIndexedDBPath when it returns a non-empty path).
+using IndexedDBPathResolver = std::function<std::string()>;
+void setIndexedDBPathResolver(IndexedDBPathResolver resolver);
 /// Set before installIndexedDB: how another thread, or another realm of this
 /// one, has the realm being installed look at its databases again (another
 /// realm wants a version change, or closed the connection it waited for).

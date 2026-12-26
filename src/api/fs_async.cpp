@@ -650,13 +650,16 @@ bronze::Value js_fs_async(bronze::Value, std::span<const bronze::Value> a)
         work = [p, follow] { return statPath(p, follow); };
     } else if (op == "fstat") {
         const int fd = a.size() > 1 ? i32At(a, 1) : -1;
-        std::string p;
-        bool writable = false;
-        if (!flushFdForSync(fd, p, writable)) {
-            work = []() -> Result { return errorOf("EBADF", "fstat", "", "bad file descriptor"); };
-        } else {
-            work = [p] { return statPath(p, /*follow=*/true, "fstat"); };
-        }
+        work = [fd]() -> Result {
+            StatFields sf;
+            std::string p;
+            std::error_code ec;
+            if (!statFd(fd, sf, p, ec)) {
+                return errorOf("EBADF", "fstat", "", "bad file descriptor");
+            }
+            if (ec) return errorFrom("fstat", p, ec);
+            return sf;
+        };
     } else if (op == "readdir") {
         const std::string p = resolveFsPathOnThread(argString(a, 1), false);
         ask(p, FsAccess::Read);
@@ -697,13 +700,15 @@ bronze::Value js_fs_async(bronze::Value, std::span<const bronze::Value> a)
         // A rename writes both ends (the source goes away); a copy reads one.
         // A rename moves the links themselves; a copy reads through the source
         // and writes through the destination.
-        ask(from, copy ? FsAccess::Read : FsAccess::Write, copy);
-        ask(to, FsAccess::Write, copy);
-        work = [from, to, copy]() -> Result {
+        const std::string fromChecked = ask(from, copy ? FsAccess::Read : FsAccess::Write, copy);
+        const std::string toChecked = ask(to, FsAccess::Write, copy);
+        const std::string src = copy && !fromChecked.empty() ? fromChecked : from;
+        const std::string dst = copy && !toChecked.empty() ? toChecked : to;
+        work = [src, dst, copy]() -> Result {
             std::error_code ec;
-            if (copy) fs::copy_file(u8p(from), u8p(to), fs::copy_options::overwrite_existing, ec);
-            else renamePath(from, to, ec);
-            if (ec) return errorFrom(copy ? "copyfile" : "rename", from, ec);
+            if (copy) fs::copy_file(u8p(src), u8p(dst), fs::copy_options::overwrite_existing, ec);
+            else renamePath(src, dst, ec);
+            if (ec) return errorFrom(copy ? "copyfile" : "rename", src, ec);
             return std::monostate{};
         };
     } else if (op == "realpath") {
@@ -724,23 +729,17 @@ bronze::Value js_fs_async(bronze::Value, std::span<const bronze::Value> a)
             return std::monostate{};
         };
     } else if (op == "fsync" || op == "fdatasync") {
-        // The stream's buffer is pushed to the OS here, on the thread that
-        // owns the fd; the wait for the disk runs on the pool.
         const int fd = a.size() > 1 ? i32At(a, 1) : -1;
         const bool dataOnly = op == "fdatasync";
-        std::string p;
-        bool writable = false;
-        if (!flushFdForSync(fd, p, writable)) {
-            FsError bad{"EBADF", op, "", "EBADF: bad file descriptor, " + op};
-            work = [bad]() -> Result { return bad; };
-        } else {
-            const std::string syscall = op;
-            work = [p, dataOnly, writable, syscall]() -> Result {
-                std::error_code ec = syncPath(p, dataOnly, writable);
-                if (ec) return errorFrom(syscall.c_str(), "", ec);
-                return std::monostate{};
-            };
-        }
+        const std::string syscall = op;
+        work = [fd, dataOnly, syscall]() -> Result {
+            std::error_code ec;
+            if (!syncFd(fd, dataOnly, ec)) {
+                return errorOf("EBADF", syscall.c_str(), "", "bad file descriptor");
+            }
+            if (ec) return errorFrom(syscall.c_str(), "", ec);
+            return std::monostate{};
+        };
     } else if (op == "utimes" || op == "lutimes") {
         const std::string p = resolveFsPathOnThread(argString(a, 1), false);
         const bool follow = (op == "utimes");
@@ -757,32 +756,32 @@ bronze::Value js_fs_async(bronze::Value, std::span<const bronze::Value> a)
         const int fd = a.size() > 1 ? i32At(a, 1) : -1;
         const double atimeSec = a.size() > 2 ? ev::toDouble(a[2]) : 0.0;
         const double mtimeSec = a.size() > 3 ? ev::toDouble(a[3]) : 0.0;
-        std::string p;
-        bool writable = false;
         if (!std::isfinite(atimeSec) || !std::isfinite(mtimeSec)) {
             work = []() -> Result { return errorOf("EINVAL", "futime", "", "invalid timestamp"); };
-        } else if (!flushFdForSync(fd, p, writable)) {
-            work = []() -> Result { return errorOf("EBADF", "futime", "", "bad file descriptor"); };
-        } else if (!writable) {
-            work = []() -> Result { return errorOf("EACCES", "futime", "", "file descriptor is not writable"); };
         } else {
-            work = [p, atimeSec, mtimeSec]() -> Result {
-                std::error_code ec = utimesPath(p, atimeSec, mtimeSec, /*follow=*/true);
+            work = [fd, atimeSec, mtimeSec]() -> Result {
+                bool writable = true;
+                std::error_code ec;
+                if (!utimesFd(fd, atimeSec, mtimeSec, writable, ec)) {
+                    return errorOf("EBADF", "futime", "", "bad file descriptor");
+                }
+                if (!writable) return errorOf("EACCES", "futime", "", "file descriptor is not writable");
                 if (ec) return errorFrom("futime", "", ec);
                 return std::monostate{};
             };
         }
     } else if (op == "truncate") {
         const std::string p = resolveFsPathOnThread(argString(a, 1), false);
-        ask(p, FsAccess::Write);
+        const std::string checked = ask(p, FsAccess::Write);
+        const std::string target = checked.empty() ? p : checked;
         const int64_t len = (a.size() > 2 && !ev::isUndefined(a[2]) && !ev::isNull(a[2]))
                                 ? saturateI64(ev::toDouble(a[2]))
                                 : 0;
-        work = [p, len]() -> Result {
-            if (len < 0) return errorFrom("truncate", p, std::make_error_code(std::errc::invalid_argument));
+        work = [target, len]() -> Result {
+            if (len < 0) return errorFrom("truncate", target, std::make_error_code(std::errc::invalid_argument));
             std::error_code ec;
-            fs::resize_file(u8p(p), static_cast<uintmax_t>(len), ec);
-            if (ec) return errorFrom("truncate", p, ec);
+            fs::resize_file(u8p(target), static_cast<uintmax_t>(len), ec);
+            if (ec) return errorFrom("truncate", target, ec);
             return std::monostate{};
         };
     } else if (op == "ftruncate") {

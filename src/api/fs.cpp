@@ -2,6 +2,7 @@
 #include "api/access_policy.h"
 #include "api/arg_reader.h"
 #include "api/fs_async.h"
+#include "api/fs_nofollow.h"
 #include "api/object_builder.h"
 
 #include <algorithm>
@@ -289,7 +290,26 @@ static bronze::Value readFileSliceCommon(const std::string& rawPath, const std::
     if (length < 0) return ev::throwRangeError(std::string(fnName) + ": length must be >= 0");
 
     std::string resolved = resolveFsPath(rawPath.c_str());
-    if (auto r = fsRefusal(resolved, FsAccess::Read); !r.empty()) return throwFsDenied(r, resolved);
+    const FsCheck chk = fsCheck(resolved, FsAccess::Read);
+    if (!chk.refusal.empty()) return throwFsDenied(chk.refusal, resolved);
+
+#if !defined(_WIN32)
+    if (!chk.resolved.empty()) {
+        const int fd = openNoFollow(chk.resolved, O_RDONLY);
+        if (fd < 0) return throwLast("open", resolved, errno);
+        FdRead r = readFdRange(fd, hasOffset, static_cast<uint64_t>(offset), hasLength, static_cast<uint64_t>(length));
+        ::close(fd);
+        if (r.isDir) return throwLast("read", resolved, EISDIR);
+        if (r.tooLarge) return ev::throwRangeError(std::string(fnName) + ": slice exceeds maximum size");
+        if (r.err) return throwLast("read", resolved, r.err);
+        if (!encoding.empty()) return ev::fromUtf8(r.data);
+        ev::Persistent arrRoot{ev::createTypedArray(elements::Uint8, static_cast<uint32_t>(r.data.size()))};
+        auto info = ev::typedArrayInfo(arrRoot.get());
+        if (!info) return ev::throwRangeError(std::string(fnName) + ": failed to allocate Uint8Array");
+        if (!r.data.empty()) std::memcpy(info.data, r.data.data(), r.data.size());
+        return arrRoot.get();
+    }
+#endif
 
     errno = 0;
     std::ifstream f(u8p(resolved), std::ios::in | std::ios::binary);
@@ -517,14 +537,14 @@ static bronze::Value js_mkdtempSync(bronze::Value, std::span<const bronze::Value
     return ev::fromUtf8(prefix + suffix);
 }
 
-// writeFileSync(path, data[, encoding])
-static bronze::Value js_writeFileSync(bronze::Value, std::span<const bronze::Value> a)
+static bronze::Value writeFileSyncCommon(std::span<const bronze::Value> a, bool append, const char* fnName)
 {
-    if (a.size() < 2) return ev::throwTypeError("writeFileSync: path and data required");
+    if (a.size() < 2) return ev::throwTypeError(std::string(fnName) + ": path and data required");
 
     std::string rawPath = ev::toUtf8(a[0]);
     std::string pathStr = resolveFsPath(rawPath.c_str(), /*forCreate=*/true);
-    if (auto r = fsRefusal(pathStr, FsAccess::Write); !r.empty()) return throwFsDenied(r, pathStr);
+    const FsCheck chk = fsCheck(pathStr, FsAccess::Write);
+    if (!chk.refusal.empty()) return throwFsDenied(chk.refusal, pathStr);
 
     std::string data;
     const char* writePtr = nullptr;
@@ -545,8 +565,19 @@ static bronze::Value js_writeFileSync(bronze::Value, std::span<const bronze::Val
         writeLen = data.size();
     }
 
+#if !defined(_WIN32)
+    if (!chk.resolved.empty()) {
+        const int fd = openNoFollow(chk.resolved, O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC), 0666);
+        if (fd < 0) return throwLast("open", pathStr, errno);
+        const int werr = writeFdAll(fd, writePtr, writeLen);
+        ::close(fd);
+        if (werr != 0) return throwLast("write", pathStr, werr);
+        return ev::undefined();
+    }
+#endif
+
     errno = 0;
-    std::ofstream f(u8p(pathStr), std::ios::out | std::ios::binary | std::ios::trunc);
+    std::ofstream f(u8p(pathStr), std::ios::out | std::ios::binary | (append ? std::ios::app : std::ios::trunc));
     if (!f) {
         return throwLast("open", pathStr, errno);
     }
@@ -556,47 +587,19 @@ static bronze::Value js_writeFileSync(bronze::Value, std::span<const bronze::Val
                           ("ERR_FS: write failed '" + pathStr + "'").c_str());
     }
     f.close();
-
     return ev::undefined();
+}
+
+// writeFileSync(path, data[, encoding])
+static bronze::Value js_writeFileSync(bronze::Value, std::span<const bronze::Value> a)
+{
+    return writeFileSyncCommon(a, false, "writeFileSync");
 }
 
 // appendFileSync(path, data[, encoding])
 static bronze::Value js_appendFileSync(bronze::Value, std::span<const bronze::Value> a)
 {
-    if (a.size() < 2) return ev::throwTypeError("appendFileSync: path and data required");
-
-    std::string rawPath = ev::toUtf8(a[0]);
-    std::string pathStr = resolveFsPath(rawPath.c_str(), /*forCreate=*/true);
-    if (auto r = fsRefusal(pathStr, FsAccess::Write); !r.empty()) return throwFsDenied(r, pathStr);
-
-    std::string data;
-    const char* writePtr = nullptr;
-    size_t writeLen = 0;
-    if (ev::isString(a[1])) {
-        data = ev::toUtf8(a[1]);
-        writePtr = data.data();
-        writeLen = data.size();
-    } else if (auto info = ev::typedArrayInfo(a[1])) {
-        writePtr = reinterpret_cast<const char*>(info.data);
-        writeLen = info.byteLength;
-    } else if (auto infoAb = ev::arrayBufferInfo(a[1])) {
-        writePtr = reinterpret_cast<const char*>(infoAb.data);
-        writeLen = infoAb.byteLength;
-    } else {
-        data = ev::toUtf8(a[1]);
-        writePtr = data.data();
-        writeLen = data.size();
-    }
-
-    errno = 0;
-    std::ofstream f(u8p(pathStr), std::ios::out | std::ios::binary | std::ios::app);
-    if (!f) {
-        return throwLast("open", pathStr, errno);
-    }
-    f.write(writePtr, static_cast<std::streamsize>(writeLen));
-    f.close();
-
-    return ev::undefined();
+    return writeFileSyncCommon(a, true, "appendFileSync");
 }
 
 // statSync(path)
@@ -823,11 +826,15 @@ static bronze::Value js_copyFileSync(bronze::Value, std::span<const bronze::Valu
 
     std::string srcResolved = resolveFsPath(ev::toUtf8(a[0]).c_str());
     std::string destResolved = resolveFsPath(ev::toUtf8(a[1]).c_str(), /*forCreate=*/true);
-    if (auto r = fsRefusal(srcResolved, FsAccess::Read); !r.empty()) return throwFsDenied(r, srcResolved);
-    if (auto r = fsRefusal(destResolved, FsAccess::Write); !r.empty()) return throwFsDenied(r, destResolved);
+    const FsCheck srcChk = fsCheck(srcResolved, FsAccess::Read);
+    if (!srcChk.refusal.empty()) return throwFsDenied(srcChk.refusal, srcResolved);
+    const FsCheck destChk = fsCheck(destResolved, FsAccess::Write);
+    if (!destChk.refusal.empty()) return throwFsDenied(destChk.refusal, destResolved);
 
+    const std::string& srcUse = srcChk.resolved.empty() ? srcResolved : srcChk.resolved;
+    const std::string& destUse = destChk.resolved.empty() ? destResolved : destChk.resolved;
     std::error_code ec;
-    fs::copy_file(u8p(srcResolved), u8p(destResolved), fs::copy_options::overwrite_existing, ec);
+    fs::copy_file(u8p(srcUse), u8p(destUse), fs::copy_options::overwrite_existing, ec);
     if (ec) {
         return throwFsError("copyfile", srcResolved.c_str(), ec);
     }
@@ -903,13 +910,15 @@ static bronze::Value js_truncateSync(bronze::Value, std::span<const bronze::Valu
     int64_t len = (a.size() >= 2 && !ev::isUndefined(a[1]) && !ev::isNull(a[1]))
                       ? saturateI64(ev::toDouble(a[1]))
                       : 0;
-    if (auto r = fsRefusal(resolved, FsAccess::Write); !r.empty()) return throwFsDenied(r, resolved);
+    const FsCheck chk = fsCheck(resolved, FsAccess::Write);
+    if (!chk.refusal.empty()) return throwFsDenied(chk.refusal, resolved);
     if (len < 0) {
         return throwFsError("truncate", resolved.c_str(), std::make_error_code(std::errc::invalid_argument));
     }
 
+    const std::string& target = chk.resolved.empty() ? resolved : chk.resolved;
     std::error_code ec;
-    fs::resize_file(u8p(resolved), static_cast<uintmax_t>(len), ec);
+    fs::resize_file(u8p(target), static_cast<uintmax_t>(len), ec);
     if (ec) return throwFsError("truncate", resolved.c_str(), ec);
     return ev::undefined();
 }
