@@ -542,7 +542,6 @@ static bronze::Value js_readSync(bronze::Value, std::span<const bronze::Value> a
         return throwErrno("read", file->path.c_str(), "EBADF",
                           "EBADF: file descriptor is not open for reading, read");
     }
-    if (length == 0) return ev::fromDouble(0.0);
 
 #ifdef _WIN32
     if (seek) {
@@ -553,6 +552,7 @@ static bronze::Value js_readSync(bronze::Value, std::span<const bronze::Value> a
                                 std::error_code(static_cast<int>(GetLastError()), std::system_category()));
         }
     }
+    if (length == 0) return ev::fromDouble(0.0);
     DWORD got = 0;
     const DWORD want = static_cast<DWORD>(std::min<int64_t>(length, 0x7fffffff));
     const BOOL ok = ReadFile(file->handle, base + offset, want, &got, nullptr);
@@ -565,6 +565,7 @@ static bronze::Value js_readSync(bronze::Value, std::span<const bronze::Value> a
     if (seek && ::lseek(file->osFd, static_cast<off_t>(position), SEEK_SET) == static_cast<off_t>(-1)) {
         return throwFsError("read", file->path.c_str(), std::error_code(errno, std::generic_category()));
     }
+    if (length == 0) return ev::fromDouble(0.0);  // the position is taken all the same
     ssize_t got = -1;
     do {
         got = ::read(file->osFd, base + offset, static_cast<size_t>(length));
@@ -616,7 +617,6 @@ static bronze::Value js_writeSync(bronze::Value, std::span<const bronze::Value> 
         return throwErrno("write", file->path.c_str(), "EBADF",
                           "EBADF: file descriptor is not open for writing, write");
     }
-    if (length == 0) return ev::fromDouble(0.0);
 
 #ifdef _WIN32
     if (seek && !file->append) {
