@@ -357,14 +357,26 @@ bool truncateFd(int fd, int64_t len, std::string& path, std::error_code& ec)
         return true;
     }
 #ifdef _WIN32
+    // A handle opened to append may not set the file's end, so that is done
+    // through a second handle to the same file, which no path is looked up for.
+    // The file's position is the first handle's own and stays where it was.
+    HANDLE h = file->handle;
+    if (file->append) {
+        h = ReOpenFile(file->handle, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0);
+        if (h == INVALID_HANDLE_VALUE) {
+            ec = std::error_code(static_cast<int>(GetLastError()), std::system_category());
+            return true;
+        }
+    }
     LARGE_INTEGER cur{}, target{};
     LARGE_INTEGER zero{};
-    SetFilePointerEx(file->handle, zero, &cur, FILE_CURRENT);
+    SetFilePointerEx(h, zero, &cur, FILE_CURRENT);
     target.QuadPart = len;
-    if (!SetFilePointerEx(file->handle, target, nullptr, FILE_BEGIN) || !SetEndOfFile(file->handle)) {
+    if (!SetFilePointerEx(h, target, nullptr, FILE_BEGIN) || !SetEndOfFile(h)) {
         ec = std::error_code(static_cast<int>(GetLastError()), std::system_category());
     }
-    SetFilePointerEx(file->handle, cur, nullptr, FILE_BEGIN);
+    SetFilePointerEx(h, cur, nullptr, FILE_BEGIN);
+    if (h != file->handle) CloseHandle(h);
     return true;
 #else
     if (::ftruncate(file->osFd, static_cast<off_t>(len)) != 0) {

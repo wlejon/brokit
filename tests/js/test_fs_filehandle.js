@@ -147,6 +147,17 @@ var asyncError = null;
         }
         assert(wxExistingRejected, 'fs.promises.open(existing, "wx") rejects with EEXIST');
 
+        // A file opened to append is cut like any other, and still appends.
+        var appendFile = testDir + '/append_cut.txt';
+        fs.writeFileSync(appendFile, 'hello world');
+        ['a', 'a+'].forEach(function(flags) {
+            var afd = fs.openSync(appendFile, flags);
+            fs.ftruncateSync(afd, 5);
+            fs.writeSync(afd, new TextEncoder().encode('!!!!!!'), 0, 6);
+            fs.closeSync(afd);
+            assertEqual(fs.readFileSync(appendFile, 'utf8'), 'hello!!!!!!', 'ftruncate then write, opened "' + flags + '"');
+        });
+
         // ── 5. Callback-style fs.open, fs.read, fs.fstat, fs.ftruncate, fs.close ──
         var cbFile = testDir + '/cb_fd.txt';
         fs.writeFileSync(cbFile, '0123456789abcdef');
