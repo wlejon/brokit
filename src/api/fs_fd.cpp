@@ -304,24 +304,46 @@ bool statFd(int fd, StatFields& out, std::string& path, std::error_code& ec)
 
 bool syncFd(int fd, bool dataOnly, std::error_code& ec)
 {
-    std::lock_guard<std::mutex> lock(g_fdMutex);
-    OpenFile* file = lookupFd(fd);
-    if (!file) return false;
+    // The disk is waited for on a copy of the descriptor, with the table let
+    // go: a read or write of any file on the JS thread takes that lock.
 #ifdef _WIN32
     (void)dataOnly;
-    if (!file->writable) return true;
-    if (!FlushFileBuffers(file->handle)) ec = std::error_code(static_cast<int>(GetLastError()), std::system_category());
-    return true;
+    HANDLE copy = INVALID_HANDLE_VALUE;
+    {
+        std::lock_guard<std::mutex> lock(g_fdMutex);
+        OpenFile* file = lookupFd(fd);
+        if (!file) return false;
+        if (!file->writable) return true;
+        if (!DuplicateHandle(GetCurrentProcess(), file->handle, GetCurrentProcess(), &copy, 0, FALSE,
+                             DUPLICATE_SAME_ACCESS)) {
+            ec = std::error_code(static_cast<int>(GetLastError()), std::system_category());
+            return true;
+        }
+    }
+    if (!FlushFileBuffers(copy)) ec = std::error_code(static_cast<int>(GetLastError()), std::system_category());
+    CloseHandle(copy);
 #else
+    int copy = -1;
+    {
+        std::lock_guard<std::mutex> lock(g_fdMutex);
+        OpenFile* file = lookupFd(fd);
+        if (!file) return false;
+        copy = ::fcntl(file->osFd, F_DUPFD_CLOEXEC, 0);
+        if (copy < 0) {
+            ec = std::error_code(errno, std::generic_category());
+            return true;
+        }
+    }
 #if defined(__APPLE__)
     (void)dataOnly;
-    const int r = ::fsync(file->osFd);
+    const int r = ::fsync(copy);
 #else
-    const int r = dataOnly ? ::fdatasync(file->osFd) : ::fsync(file->osFd);
+    const int r = dataOnly ? ::fdatasync(copy) : ::fsync(copy);
 #endif
     if (r != 0) ec = std::error_code(errno, std::generic_category());
-    return true;
+    ::close(copy);
 #endif
+    return true;
 }
 
 bool truncateFd(int fd, int64_t len, std::string& path, std::error_code& ec)
