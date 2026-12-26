@@ -94,9 +94,10 @@
 
     // Either alphabet, as far as the first '='; what is in neither is passed over.
     function base64Decode(str) {
+        // Cut first: the '=' at its end is no reason to go through the whole of it three times.
+        var end = str.indexOf('=');
+        if (end >= 0) str = str.slice(0, end);
         if (/[^A-Za-z0-9+\/]/.test(str)) {
-            var end = str.indexOf('=');
-            if (end >= 0) str = str.slice(0, end);
             str = str.replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+\/]/g, '');
         }
         var over = str.length % 4;
