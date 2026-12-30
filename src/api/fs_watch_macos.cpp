@@ -4,9 +4,11 @@
 // on that loop, so events fire as native callbacks on the watcher thread —
 // the callback is the sole producer for the event ring.
 //
-// Wakeup: stopNative atomically reads the CFRunLoopRef the watcher thread
-// stored at startup and calls CFRunLoopStop. The thread observes loop
-// termination, tears down the stream, and exits.
+// Wakeup: stopNative sets stopRequested, atomically reads the CFRunLoopRef
+// the watcher thread stored at startup, and calls CFRunLoopStop +
+// CFRunLoopWakeUp. The watcher loop checks stopRequested around
+// CFRunLoopRunInMode so a stop arriving before the loop starts cannot hang;
+// once it exits, it tears down the stream and exits.
 //
 // FSEvents is recursive by nature. For non-recursive watches we filter at
 // dispatch time, only forwarding events whose path is a direct child of the
@@ -32,6 +34,7 @@ struct MacOSState {
     FSEventStreamRef                stream  = nullptr;
     std::atomic<CFRunLoopRef>       runLoop{nullptr};
     std::atomic<bool>               started{false};
+    std::atomic<bool>               stopRequested{false};
     std::string                     rootPath;
     bool                            recursive = false;
 };
@@ -100,6 +103,9 @@ void streamCallback(ConstFSEventStreamRef /*stream*/,
 void watcherLoop(FsWatcher* self, MacOSState* st)
 {
     CFRunLoopRef rl = CFRunLoopGetCurrent();
+    // Retain before publishing so stopNative() cannot hit a freed CFRunLoopRef
+    // if this thread exits before stopNative() calls CFRunLoopStop/WakeUp.
+    CFRetain(rl);
     st->runLoop.store(rl, std::memory_order_release);
 
     FSEventStreamContext ctx{};
@@ -144,7 +150,10 @@ void watcherLoop(FsWatcher* self, MacOSState* st)
 
     st->started.store(true, std::memory_order_release);
 
-    CFRunLoopRun();
+    while (!st->stopRequested.load(std::memory_order_acquire)) {
+        CFRunLoopRunResult r = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+        if (r == kCFRunLoopRunFinished) break;
+    }
 
     if (st->stream) {
         FSEventStreamStop(st->stream);
@@ -190,10 +199,19 @@ void FsWatcher::stopNative()
     auto* st = static_cast<MacOSState*>(native_);
     if (!st) return;
 
+    st->stopRequested.store(true, std::memory_order_release);
     CFRunLoopRef rl = st->runLoop.load(std::memory_order_acquire);
-    if (rl) CFRunLoopStop(rl);
+    if (rl) {
+        CFRunLoopStop(rl);
+        CFRunLoopWakeUp(rl);
+    }
 
     if (thread_.joinable()) thread_.join();
+
+    // Release only after the watcher thread has exited; reload in case rl was
+    // still null when we signaled above.
+    CFRunLoopRef joinedRl = st->runLoop.load(std::memory_order_acquire);
+    if (joinedRl) CFRelease(joinedRl);
 
     delete st;
     native_ = nullptr;

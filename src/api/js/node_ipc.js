@@ -94,7 +94,17 @@
                 info: info ? node.buffer(info).toString('base64') : ''
             };
         }
-        return this._socket.write(this._encode(message), function(err) { if (cb) cb(err || null); });
+        var onSend = this._onSend;
+        if (onSend) onSend(1);
+        try {
+            return this._socket.write(this._encode(message), function(err) {
+                if (onSend) onSend(-1);
+                if (cb) cb(err || null);
+            });
+        } catch (err) {
+            if (onSend) onSend(-1);
+            throw err;
+        }
     };
 
     Channel.prototype._complain = function(err) {
@@ -295,10 +305,17 @@
             globalThis.__brokit_ipc_ready(made.link);
             channel._open(ev.connId, made.link);
         });
-        child.once('exit', function() {
-            // What it sent last may still be on its way here.
-            if (!channel._socket) setTimeout(function() { if (!channel._socket) channel._shut(); }, 100);
-        });
+        var waitingClose = false;
+        function scheduleShut() {
+            if (waitingClose || channel._socket || channel._over) return;
+            waitingClose = true;
+            // Keep the listener ref'd during the grace window so has_pending
+            // host loops don't exit before the disconnect timer runs.
+            if (channel._listener >= 0) globalThis.__brokit_net_ref(channel._listener, true);
+            setTimeout(function() { if (!channel._socket) channel._shut(); }, 100);
+        }
+        child.once('exit', scheduleShut);
+        child.once('close', scheduleShut);
         return child;
     }
 
@@ -347,10 +364,13 @@
             else channel._shut();
         }
         var asked = false;      // for ref() or unref() by the program, which then decides
+        var sending = 0;        // outbound writes not yet flushed to the kernel
         function watch() {
             if (asked || channel._over) return;
-            Channel.prototype[process.listenerCount('message') + process.listenerCount('disconnect') > 0 ? 'ref' : 'unref'].call(channel);
+            var keep = sending > 0 || process.listenerCount('message') + process.listenerCount('disconnect') > 0;
+            Channel.prototype[keep ? 'ref' : 'unref'].call(channel);
         }
+        channel._onSend = function(delta) { sending += delta; watch(); };
         channel.ref = function() { asked = true; Channel.prototype.ref.call(channel); };
         channel.unref = function() { asked = true; Channel.prototype.unref.call(channel); };
 

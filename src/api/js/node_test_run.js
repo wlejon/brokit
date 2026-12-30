@@ -199,7 +199,7 @@
                 return;
             }
             child.on('message', function(m) {
-                if (!m || m.cmd !== 'test') return;
+                if (!next || !m || m.cmd !== 'test') return;
                 var data = m.data;
                 if (m.type === 'test:summary') {
                     told = data.counts.tests + data.counts.suites > 0;
@@ -215,10 +215,20 @@
             });
             ['stdout', 'stderr'].forEach(function(name) {
                 child[name].setEncoding('utf8');
-                child[name].on('data', function(text) { tellFrom(i, { type: 'test:' + name, data: { file: file, message: text } }); });
+                child[name].on('data', function(text) { if (next) tellFrom(i, { type: 'test:' + name, data: { file: file, message: text } }); });
             });
             child.on('error', function(err) { why = err; done(null, null); });
-            child.on('close', done);
+            var closed = false, closeCode = null, closeSignal = null;
+            function maybeDone() {
+                if (closed && !child.connected) done(closeCode, closeSignal);
+            }
+            child.on('disconnect', maybeDone);
+            child.on('close', function(code, signal) {
+                closed = true;
+                closeCode = code;
+                closeSignal = signal;
+                maybeDone();
+            });
             if (options.timeout > 0 && options.timeout !== Infinity) {
                 timer = setTimeout(function() { why = failure('test timed out after ' + options.timeout + 'ms', 'testTimeoutFailure'); child.kill(); }, options.timeout);
             }
