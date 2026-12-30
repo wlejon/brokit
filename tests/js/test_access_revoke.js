@@ -76,6 +76,7 @@ fetch('http://127.0.0.1:' + keepPort + '/stream').then(function(resp) {
     try { child.kill(); } catch (e) {}
     try { watcher.close(); } catch (e) {}
     keep.close();
+    keep.closeAllConnections();
     lost.close();
     finished = true;
 }, function(e) {

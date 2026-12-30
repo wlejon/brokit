@@ -40,6 +40,13 @@
             if (data.details) data.details = Object.assign({}, data.details, { error: data.details.error === undefined ? undefined : pack(data.details.error, 0) });
             delete data.failures;       // (each has been told of)
             process.send({ cmd: 'test', type: event.type, data: data });
+            if (event.type === 'test:summary' && process.connected) {
+                var onDisc = function() { clearTimeout(guard); };
+                var guard = setTimeout(function() {
+                    process.removeListener('disconnect', onDisc);
+                }, 2000);
+                process.once('disconnect', onDisc);
+            }
         };
         var asked = JSON.parse(process.env.BROKIT_TEST_FILTER || 'null');
         if (asked) node.testFilter = filterOf(asked.only, asked.names.map(toPattern), asked.skips.map(toPattern));
@@ -202,6 +209,7 @@
                 if (!next || !m || m.cmd !== 'test') return;
                 var data = m.data;
                 if (m.type === 'test:summary') {
+                    if (child.connected) child.disconnect();
                     told = data.counts.tests + data.counts.suites > 0;
                     if (!told) return;
                     add(data);
