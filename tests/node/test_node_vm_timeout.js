@@ -15,7 +15,7 @@ assertEqual(code(() => vm.runInThisContext('throw new Error("mine")', { timeout:
 
 const script = new vm.Script('globalThis.count = (globalThis.count || 0) + 1; if (spin) for (;;) {} count');
 const context = vm.createContext({ spin: true });
-assertEqual(code(() => script.runInContext(context, { timeout: 30 })), 'ERR_SCRIPT_EXECUTION_TIMEOUT', 'a Script');
+assertEqual(code(() => script.runInContext(context, { timeout: 500 })), 'ERR_SCRIPT_EXECUTION_TIMEOUT', 'a Script');
 context.spin = false;
 assertEqual(script.runInContext(context, { timeout: 5000 }), 2, 'its context can be used again');
 

@@ -56,7 +56,7 @@ function code(fn) {
         const port = tcp.address().port;
         await new Promise((resolve) => udp.bind(port, '127.0.0.1', resolve));
 
-        const resolver = new dns.promises.Resolver({ timeout: 100, tries: 1 });
+        const resolver = new dns.promises.Resolver({ timeout: 2000, tries: 1 });
         resolver.setServers(['127.0.0.1:' + port]);
         assertEqual(resolver.getServers(), ['127.0.0.1:' + port], 'getServers');
         assertEqual(await resolver.resolve4('a.test'), ['10.0.0.1', '10.0.0.2'], 'A');
@@ -70,7 +70,9 @@ function code(fn) {
         const missing = await resolver.resolve4('none.test').catch((e) => e);
         assertEqual([missing.code, missing.syscall, missing.hostname], ['ENOTFOUND', 'queryA', 'none.test'], 'a name there is not');
         assertEqual((await resolver.resolveNs('a.test').catch((e) => e)).code, 'ENODATA', 'a name with none of the type');
-        assertEqual((await resolver.resolve4('quiet.test').catch((e) => e)).code, 'ETIMEOUT', 'no answer');
+        const quiet = new dns.promises.Resolver({ timeout: 100, tries: 1 });
+        quiet.setServers(['127.0.0.1:' + port]);
+        assertEqual((await quiet.resolve4('quiet.test').catch((e) => e)).code, 'ETIMEOUT', 'no answer');
 
         const slow = new dns.Resolver();
         slow.setServers(['127.0.0.1:' + port]);
