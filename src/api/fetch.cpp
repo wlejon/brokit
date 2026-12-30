@@ -946,4 +946,9 @@ void addFetchUrlMount(const std::string& origin, const std::string& absPath)
     g_urlMounts.emplace_back(origin, absPath);
 }
 
+void clearFetchUrlMounts()
+{
+    g_urlMounts.clear();
+}
+
 } // namespace brokit::api

@@ -25,6 +25,11 @@ void addFetchBasePath(const std::string& path)
     g_fetchBasePaths.push_back(path);
 }
 
+void clearFetchBasePaths()
+{
+    g_fetchBasePaths.clear();
+}
+
 // ---------------------------------------------------------------------------
 // The Response, made by fetch_helpers.js
 // ---------------------------------------------------------------------------

@@ -39,4 +39,8 @@ bronze::Value buildDataUrlResponse(const std::string& url);
 bronze::Value buildBlobUrlResponse(const std::string& url, bool* found);
 bronze::Value buildFileResponse(const std::string& url, const std::string& resolvedPath);
 
+// Per-thread mount/base-path cleanup (called by clearThreadMounts).
+void clearFetchBasePaths();
+void clearFetchUrlMounts();
+
 } // namespace brokit::api

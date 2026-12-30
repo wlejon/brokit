@@ -1,6 +1,7 @@
 #include "api/api.h"
 #include "api/access_policy.h"
 #include "api/arg_reader.h"
+#include "api/fetch_internal.h"
 #include "api/fs_async.h"
 #include "api/fs_nofollow.h"
 #include "api/object_builder.h"
@@ -280,6 +281,14 @@ void addFsPrefixMount(const std::string& prefix, const std::string& absPath)
 void addFetchPrefixMount(const std::string& prefix, const std::string& absPath)
 {
     addFsPrefixMount(prefix, absPath);
+}
+
+void clearThreadMounts()
+{
+    g_fsBasePaths.clear();
+    g_pathMounts.clear();
+    clearFetchBasePaths();
+    clearFetchUrlMounts();
 }
 
 static bronze::Value readFileSliceCommon(const std::string& rawPath, const std::string& encoding,

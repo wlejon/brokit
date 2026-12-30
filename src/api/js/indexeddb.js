@@ -15,6 +15,7 @@
 
     const g = globalThis;
     const N = g.__brokit_idb;
+    const setTimeout_ = g.setTimeout, clearTimeout_ = g.clearTimeout;
 
     const requests = new WeakMap();
     const transactions = new WeakMap();
@@ -298,13 +299,13 @@
     }
     function schedule(ms) {
         scheduled = true;
-        const id = g.setTimeout(turn, ms);
+        const id = setTimeout_(turn, ms);
         waiting = ms > 0 ? id : 0;
     }
     function kick() {
         if (running) return;
         if (waiting) {
-            g.clearTimeout(waiting);
+            clearTimeout_(waiting);
             waiting = 0;
             scheduled = false;
         }
@@ -316,6 +317,7 @@
     }
 
     function settle() {
+        if (!fresh.size) return;
         for (const s of fresh) if (s.state === 'active') s.state = 'inactive';
         fresh.clear();
         kick();
@@ -323,7 +325,7 @@
     function activate(s) {
         s.state = 'active';
         fresh.add(s);
-        N.atCheckpoint(settle);
+        N.atCheckpoint();
     }
 
     function step() {
@@ -818,6 +820,7 @@
         value: () => tasks.length > 0 || live.length > 0 || queues.size > 0,
     });
     N.onWake(kick);
+    N.onSettle(settle);
 
     // indexeddb_store.js adds to it: storeHandle, createStore, deleteStore,
     // schemaText, readSchema, saveSchema, restoreSchema, toKey.

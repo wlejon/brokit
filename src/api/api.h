@@ -308,6 +308,9 @@ void addFetchPrefixMount(const std::string& prefix, const std::string& absPath);
 /// location.href)`) is fetchable that way. Per thread, like the other mounts.
 void addFetchUrlMount(const std::string& origin, const std::string& absPath);
 
+/// Clear all per-thread fs/fetch base paths, prefix mounts, and URL mounts.
+void clearThreadMounts();
+
 /// Resolve a path the same way fs.* does: /<prefix>/... mounts and absolute
 /// paths are returned as-is; a relative path is checked against registered fs
 /// base paths (most-recently-added first) and rewritten to the first existing

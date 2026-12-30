@@ -357,6 +357,7 @@ void forgetRealm(ev::Realm* realm) {
         closeRealm(id);
         t_local.realms.erase(id);
         t_local.kicks.erase(id);
+        idb::forgetSettle(id);
         const std::lock_guard lock(g_mu);
         g_wakers.erase(id);
     }
@@ -965,7 +966,7 @@ void installIndexedDB() {
     n.def("generator", 2, generator);
     n.def("setGenerator", 3, setGenerator);
 
-    idb::addTurnFunctions(n);
+    idb::addTurnFunctions(n, realm);
 
     const ev::Persistent native(n.get());
     ev::setProperty(ev::globalValue("globalThis").value, "__brokit_idb", native.get());
@@ -983,11 +984,10 @@ void setIndexedDBPathResolver(IndexedDBPathResolver resolver) {
 void cleanupIndexedDB() {
     std::vector<uint64_t> realms;
     for (const auto& [id, _] : t_local.kicks) realms.push_back(id);
+    for (const auto& [id, _] : t_local.realms)
+        if (std::find(realms.begin(), realms.end(), id) == realms.end()) realms.push_back(id);
     for (const uint64_t id : realms) closeRealm(id);
-    {
-        const std::lock_guard lock(g_mu);
-        for (const uint64_t id : realms) g_wakers.erase(id);
-    }
+    { const std::lock_guard lock(g_mu); for (const uint64_t id : realms) g_wakers.erase(id); }
     t_local.kicks.clear();
     t_local.realms.clear();
     t_folderResolver = nullptr;

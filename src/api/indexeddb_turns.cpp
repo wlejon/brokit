@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace brokit::api::idb {
@@ -20,8 +21,10 @@ namespace {
 
 using Args = std::span<const Value>;
 
-// Never destroyed: the functions are roots of a heap that may go first.
-thread_local std::vector<ev::Persistent>& t_atCheckpoint = *new std::vector<ev::Persistent>;
+// Per-realm settle callback (one per IndexedDB realm install, never destroyed
+// at thread exit for the same reason as indexeddb.cpp's t_local).
+thread_local std::unordered_map<uint64_t, ev::Persistent>& t_settles =
+    *new std::unordered_map<uint64_t, ev::Persistent>;
 
 // pump(step, again): step() until it answers false, a microtask checkpoint
 // after each, as each is a task of its own; again() when there is more after
@@ -42,18 +45,11 @@ Value pump(Value, Args a) {
     return ev::undefined();
 }
 
-void runCheckpoint(void*) {
-    std::vector<ev::Persistent> fns;
-    fns.swap(t_atCheckpoint);
-    for (const ev::Persistent& fn : fns) ev::call(fn.get(), ev::undefined(), {});
-}
-
-// atCheckpoint(fn): fn() once the running script's microtasks have run.
-Value atCheckpoint(Value, Args a) {
-    if (a.empty()) return ev::undefined();
-    if (t_atCheckpoint.empty()) ev::atCheckpoint(runCheckpoint, nullptr);
-    t_atCheckpoint.emplace_back(a[0]);
-    return ev::undefined();
+void runSettle(void* data) {
+    const uint64_t realm = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(data));
+    const auto it = t_settles.find(realm);
+    if (it == t_settles.end() || !ev::isFunction(it->second.get())) return;
+    ev::call(it->second.get(), ev::undefined(), {});
 }
 
 // event(prototype, type, bubbles, cancelable): a trusted event.
@@ -102,9 +98,16 @@ Value keyValue(Value, Args a) { return keyToValue(bytesOfString(argAt(a, 0))); }
 
 }  // namespace
 
-void addTurnFunctions(ObjectBuilder& n) {
+void addTurnFunctions(ObjectBuilder& n, uint64_t realm) {
     n.def("pump", 2, pump);
-    n.def("atCheckpoint", 1, atCheckpoint);
+    n.def("onSettle", 1, [realm](Value, Args a) {
+        t_settles[realm].set(argAt(a, 0));
+        return ev::undefined();
+    });
+    n.def("atCheckpoint", 0, [realm](Value, Args) {
+        ev::atCheckpoint(runSettle, reinterpret_cast<void*>(static_cast<uintptr_t>(realm)));
+        return ev::undefined();
+    });
     n.def("event", 4, newEvent);
     n.def("isEvent", 1, isEvent);
     n.def("eventFlags", 1, eventFlags);
@@ -116,6 +119,8 @@ void addTurnFunctions(ObjectBuilder& n) {
     n.def("keyValue", 1, keyValue);
 }
 
-void dropTurns() { t_atCheckpoint.clear(); }
+void forgetSettle(uint64_t realm) { t_settles.erase(realm); }
+
+void dropTurns() { t_settles.clear(); }
 
 }  // namespace brokit::api::idb
