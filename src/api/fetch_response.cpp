@@ -322,7 +322,6 @@ bronze::Value buildFileResponse(const std::string& url, const std::string& resol
     if (!file) return buildResponse(404, "Not Found", url, {}, std::nullopt);
 
     auto size = file.tellg();
-    constexpr std::streamoff kMaxFileResponseBytes = 256 * 1024 * 1024;
     if (size < 0 || size > kMaxFileResponseBytes) return buildResponse(404, "Not Found", url, {}, std::nullopt);
     file.seekg(0, std::ios::beg);
     std::vector<uint8_t> data(static_cast<size_t>(size));
@@ -330,11 +329,17 @@ bronze::Value buildFileResponse(const std::string& url, const std::string& resol
         file.read(reinterpret_cast<char*>(data.data()), size);
         data.resize(static_cast<size_t>(file.gcount()));
     }
+    return buildFileResponse(url, resolvedPath, std::span<const uint8_t>(data));
+}
 
-    std::string mime = detectMimeType(resolvedPath);
+bronze::Value buildFileResponse(const std::string& url, const std::string& resolvedPath,
+                                std::optional<std::span<const uint8_t>> bytes)
+{
+    if (!bytes) return buildResponse(404, "Not Found", url, {}, std::nullopt);
     return buildResponse(200, "OK", url,
-                         {"content-type: " + mime, "content-length: " + std::to_string(data.size())},
-                         std::span<const uint8_t>(data));
+                         {"content-type: " + detectMimeType(resolvedPath),
+                          "content-length: " + std::to_string(bytes->size())},
+                         bytes);
 }
 
 } // namespace brokit::api

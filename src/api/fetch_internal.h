@@ -38,6 +38,10 @@ bronze::Value buildDataUrlResponse(const std::string& url);
 // `found` is false for a URL that was never minted or has been revoked.
 bronze::Value buildBlobUrlResponse(const std::string& url, bool* found);
 bronze::Value buildFileResponse(const std::string& url, const std::string& resolvedPath);
+// The same of bytes already read; without `bytes`, the 404 of a missing file.
+bronze::Value buildFileResponse(const std::string& url, const std::string& resolvedPath,
+                                std::optional<std::span<const uint8_t>> bytes);
+constexpr std::int64_t kMaxFileResponseBytes = 256 * 1024 * 1024;
 
 // Per-thread mount/base-path cleanup (called by clearThreadMounts).
 void clearFetchBasePaths();

@@ -189,12 +189,14 @@ struct FetchTiming {
 };
 /// Called as each fetch of any thread finishes, on that thread. Null: nobody.
 void setFetchObserver(void (*observer)(const FetchTiming&));
-/// Settle the file:, data: and blob: fetches on this thread whose responses
-/// are already built, as the task that follows the current one. Runs no JS
-/// (settling only queues reaction jobs); returns how many it settled. A host
-/// calls it after a microtask checkpoint so local fetches resolve in the same
-/// turn rather than waiting for the next __brokit_fetch_tick pump.
-int settleLocalFetches();
+/// Settle the data: and blob: fetches on this thread, and those of files whose
+/// read on the pool is done, as the task that follows the current one. Runs no
+/// JS of the page's (settling only queues reaction jobs); returns how many it
+/// settled. A host calls it after a microtask checkpoint so what is at hand
+/// resolves in the same turn rather than waiting for the next
+/// __brokit_fetch_tick pump. With none at hand it waits up to `waitMs` for a
+/// file's read to end.
+int settleLocalFetches(double waitMs = 0);
 void installFS();
 void installFSWatch();
 void uninstallFSWatch();

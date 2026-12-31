@@ -2,10 +2,12 @@
 #include "api/access_policy.h"
 #include "api/arg_reader.h"
 #include "api/fetch_internal.h"
+#include "api/fs_async.h"
 #include "api/object_builder.h"
 #include "compress/stream.h"
 #include "embed/embed_unread_options.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -62,6 +64,8 @@ struct FetchRequest {
     // tick to settle the promise. Held here rather than resolved in fetch()
     // itself so an abort that lands between the call and the tick still wins.
     PersistentSlot localResponse;
+    std::shared_ptr<PoolRead> localFile;   // the file it is made of, while that is read
+    std::string localPath;
 
     // The access policy's word on the redirects curl follows: the last URL it
     // allowed (so a request is asked of once), and the refusal that stopped
@@ -422,10 +426,11 @@ static void attachAbortListener(bronze::Value signal, int streamId)
     }
 }
 
-// Park an already-built local response until the next tick, where it settles
-// the promise unless an abort got there first.
+// Park a local response, built already or of a file still being read (`file`,
+// at `path`), until a tick settles the promise, unless an abort got there first.
 static bronze::Value queueLocalResponse(FetchState& s, const std::string& url,
-                                        bronze::Value response, bronze::Value signal)
+                                        bronze::Value response, bronze::Value signal,
+                                        std::shared_ptr<PoolRead> file = nullptr, std::string path = {})
 {
     ev::Persistent responseRoot(response);
     ev::Persistent signalRoot(signal);
@@ -435,6 +440,8 @@ static bronze::Value queueLocalResponse(FetchState& s, const std::string& url,
     req->streamId = s.nextStreamId++;
     req->bodyComplete = true;
     req->localResponse.set(responseRoot.get());
+    req->localFile = std::move(file);
+    req->localPath = std::move(path);
     req->promise.set(ev::createPromise());
 
     int streamId = req->streamId;
@@ -446,8 +453,9 @@ static bronze::Value queueLocalResponse(FetchState& s, const std::string& url,
     return raw->promise.get();
 }
 
-// Settle every parked local response. Runs no JS itself (settling only queues
-// reaction jobs), so the id list can be walked without re-entrancy concerns.
+// Settle every parked local response whose bytes are there. Runs none of the
+// page's JS (settling only queues reaction jobs), so the id list can be walked
+// without re-entrancy concerns.
 static int settleLocalResponses(FetchState& s)
 {
     if (s.localPending.empty()) return 0;
@@ -459,6 +467,15 @@ static int settleLocalResponses(FetchState& s)
         auto it = s.streams.find(id);
         if (it == s.streams.end() || !it->second) continue;
         FetchRequest* req = it->second.get();
+        if (const PoolRead* file = req->localFile.get()) {
+            if (!file->done.load(std::memory_order_acquire)) {
+                s.localPending.push_back(id);
+                continue;
+            }
+            req->localResponse.set(buildFileResponse(
+                req->url, req->localPath,
+                file->found ? std::optional<std::span<const uint8_t>>(file->bytes) : std::nullopt));
+        }
         if (req->promise.valid()) {
             ev::resolvePromise(req->promise.get(), req->localResponse.get());
             req->promise.reset();
@@ -691,7 +708,12 @@ static bronze::Value js_fetch(bronze::Value, std::span<const bronze::Value> args
             std::string resolved = localFileOf(url);
             if (auto r = fsRefusal(resolved, FsAccess::Read); !r.empty())
                 return rejectedAccessPromise(r, kFsDeniedCode, absoluteFsPath(resolved));
-            response = buildFileResponse(url, resolved);
+            // Read on fs's pool: a slow disk (or a virus scanner that looks at
+            // each file as it opens) holds no frame up.
+            auto file = std::make_shared<PoolRead>();
+            file->most = kMaxFileResponseBytes;
+            readOnPool(resolved, file);
+            return queueLocalResponse(s, url, ev::undefined(), signal.get(), std::move(file), std::move(resolved));
         }
         return queueLocalResponse(s, url, response, signal.get());
     }
@@ -909,7 +931,20 @@ void setFetchObserver(void (*observer)(const FetchTiming&)) {
     g_fetchObserver.store(observer, std::memory_order_release);
 }
 
-int settleLocalFetches() { return settleLocalResponses(g_fetchState); }
+int settleLocalFetches(double waitMs)
+{
+    FetchState& s = g_fetchState;
+    if (s.localPending.empty()) return 0;
+    const auto anyReady = [&s] {
+        return std::any_of(s.localPending.begin(), s.localPending.end(), [&s](int id) {
+            const auto it = s.streams.find(id);
+            const PoolRead* file = it != s.streams.end() && it->second ? it->second->localFile.get() : nullptr;
+            return !file || file->done.load(std::memory_order_acquire);
+        });
+    };
+    if (!anyReady() && (waitMs <= 0 || !waitPoolRead(waitMs, anyReady))) return 0;
+    return settleLocalResponses(s);
+}
 
 void uninstallFetch()
 {

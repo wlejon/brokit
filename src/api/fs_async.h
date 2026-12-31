@@ -5,11 +5,15 @@
 
 #include "api/api.h"
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <ios>
+#include <memory>
 #include <string>
 #include <system_error>
+#include <vector>
 
 namespace brokit::api {
 
@@ -23,6 +27,17 @@ using PoolSettle = std::function<void(ev::Persistent& promise)>;
 /// hold a JS thread up and is no file operation (an RSA key, a slow
 /// derivation). `work` touches no JS value.
 bronze::Value runOnPool(std::function<PoolSettle()> work);
+
+/// A file read on fs's pool: `done` last of all, and the rest only after it.
+struct PoolRead {
+    std::streamoff most = 0;      // a larger file is not read (`found` stays false)
+    std::vector<uint8_t> bytes;
+    bool found = false;
+    std::atomic<bool> done{false};
+};
+void readOnPool(std::string path, std::shared_ptr<PoolRead> into);
+/// Waits at most `ms` for `ready`, which is asked again as each read ends.
+bool waitPoolRead(double ms, const std::function<bool()>& ready);
 
 /// A file time as Unix-epoch milliseconds, truncated to the millisecond. A
 /// pure conversion: the same file time always gives the same number, from

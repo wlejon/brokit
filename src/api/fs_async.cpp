@@ -376,7 +376,7 @@ Result writeFile(const std::string& path, const std::string& data, bool append, 
 
 struct Job {
     std::thread::id owner;
-    uint64_t id = 0;
+    uint64_t id = 0;   // 0: nobody waits here for the answer (readOnPool)
     std::function<Result()> work;
 };
 
@@ -435,7 +435,7 @@ private:
             } catch (const std::exception& e) {
                 r = FsError{"EIO", "", "", std::string("EIO: ") + e.what()};
             }
-            {
+            if (job.id != 0) {
                 std::lock_guard lock(doneMu_);
                 done_[job.owner].push_back({job.id, std::move(r)});
             }
@@ -874,6 +874,43 @@ void resetFSAsync()
 bronze::Value runOnPool(std::function<PoolSettle()> work)
 {
     return submitWork([work = std::move(work)]() -> Result { return work(); });
+}
+
+namespace {
+// Told of each read as it ends (waitPoolRead).
+std::mutex g_readMu;
+std::condition_variable g_readCv;
+}  // namespace
+
+bool waitPoolRead(double ms, const std::function<bool()>& ready)
+{
+    std::unique_lock lock(g_readMu);
+    return g_readCv.wait_for(lock, std::chrono::duration<double, std::milli>(ms), ready);
+}
+
+void readOnPool(std::string path, std::shared_ptr<PoolRead> into)
+{
+    pool().submit({{}, 0, [path = std::move(path), into = std::move(into)]() -> Result {
+        std::ifstream f(u8p(path), std::ios::in | std::ios::binary | std::ios::ate);
+        const std::streamoff size = f ? static_cast<std::streamoff>(f.tellg()) : -1;
+        if (size >= 0 && size <= into->most) {
+            try {
+                into->bytes.resize(static_cast<size_t>(size));
+                f.seekg(0, std::ios::beg);
+                if (size > 0) f.read(reinterpret_cast<char*>(into->bytes.data()), size);
+                into->bytes.resize(static_cast<size_t>(f.gcount()));
+                into->found = true;
+            } catch (const std::bad_alloc&) {
+                into->bytes.clear();
+            }
+        }
+        {
+            std::lock_guard lock(g_readMu);
+            into->done.store(true, std::memory_order_release);
+        }
+        g_readCv.notify_all();
+        return std::monostate{};
+    }});
 }
 
 void installFSAsync()
