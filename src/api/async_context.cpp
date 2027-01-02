@@ -13,6 +13,7 @@
 #include "api/arg_reader.h"
 #include "api/node_natives.h"
 
+#include <cmath>
 #include <list>
 #include <memory>
 #include <unordered_map>
@@ -31,10 +32,23 @@ constexpr size_t kMostFrames = 32768;
 constexpr uint64_t kHostBits = 20;
 constexpr uint64_t kHostMask = (uint64_t{1} << kHostBits) - 1;
 constexpr uint64_t kHostAlone = uint64_t{1} << 52;
+constexpr uint64_t kMaxPackedFrame = (uint64_t{1} << (52 - kHostBits)) - 1;
 
 struct Frame {
     ev::Persistent value;
     std::list<uint64_t>::iterator place;
+};
+
+struct HostBucket {
+    uint64_t current = 0;    // 0: no frame
+    uint64_t next = 1;       // per-host frame id counter
+    std::unordered_map<uint64_t, std::unique_ptr<Frame>> frames;
+    std::list<uint64_t> used;    // the oldest first, capped at kMostFrames
+};
+
+struct EnteredFrame {
+    uint64_t host = 0;
+    uint64_t prevCurrent = 0;
 };
 
 struct State {
@@ -43,11 +57,8 @@ struct State {
     ev::JobContextSwitch hostLeave = nullptr;
     bool allowed = false;
     bool on = false;
-    uint64_t current = 0;    // 0: no frame
-    uint64_t next = 1;
-    std::unordered_map<uint64_t, std::unique_ptr<Frame>> frames;
-    std::list<uint64_t> used;    // the oldest first
-    std::vector<uint64_t> entered;
+    std::unordered_map<uint64_t, HostBucket> hosts;
+    std::vector<EnteredFrame> entered;
 };
 
 State& state() {
@@ -57,19 +68,30 @@ State& state() {
     return *s;
 }
 
-Frame* touch(State& s, uint64_t id) {
-    auto it = s.frames.find(id);
-    if (it == s.frames.end()) return nullptr;
-    if (it->second->place != std::prev(s.used.end())) s.used.splice(s.used.end(), s.used, it->second->place);
+uint64_t currentHost(const State& s) {
+    return s.hostCapture ? s.hostCapture() : 0;
+}
+
+uint64_t packHostAlone(uint64_t host) {
+    return host > kHostMask ? (kHostAlone | (host & ~kHostAlone)) : host;
+}
+
+Frame* touch(HostBucket& bucket, uint64_t id) {
+    auto it = bucket.frames.find(id);
+    if (it == bucket.frames.end()) return nullptr;
+    if (it->second->place != std::prev(bucket.used.end()))
+        bucket.used.splice(bucket.used.end(), bucket.used, it->second->place);
     return it->second.get();
 }
 
 uint64_t capture() {
     State& s = state();
-    const uint64_t host = s.hostCapture ? s.hostCapture() : 0;
-    if (s.current == 0 || !touch(s, s.current)) return host > kHostMask ? (kHostAlone | host) : host;
-    if (host > kHostMask) return kHostAlone | host;
-    return (s.current << kHostBits) | host;
+    const uint64_t host = currentHost(s);
+    auto bit = s.hosts.find(host);
+    const uint64_t cur = (bit != s.hosts.end()) ? bit->second.current : 0;
+    if (cur == 0 || cur > kMaxPackedFrame || host > kHostMask || !touch(bit->second, cur))
+        return packHostAlone(host);
+    return (cur << kHostBits) | host;
 }
 
 void split(uint64_t context, uint64_t& frame, uint64_t& host) {
@@ -89,8 +111,22 @@ void enter(uint64_t context) {
     // The host's first: it may refuse by throwing, and then leave() is not
     // called and nothing here may have changed.
     if (host != 0 && s.hostEnter) s.hostEnter(host);
-    s.entered.push_back(s.current);
-    s.current = frame != 0 && touch(s, frame) ? frame : 0;
+    struct LeaveGuard {
+        State& s;
+        uint64_t host;
+        bool active = true;
+        ~LeaveGuard() {
+            if (active && host != 0 && s.hostLeave) s.hostLeave(host);
+        }
+    } guard{s, host};
+    const uint64_t bucketHost = currentHost(s);
+    auto bit = s.hosts.find(bucketHost);
+    const uint64_t prev = (bit != s.hosts.end()) ? bit->second.current : 0;
+    s.entered.push_back({bucketHost, prev});
+    guard.active = false;
+    if (bit != s.hosts.end()) {
+        bit->second.current = (frame != 0 && touch(bit->second, frame)) ? frame : 0;
+    }
 }
 
 void leave(uint64_t context) {
@@ -98,50 +134,67 @@ void leave(uint64_t context) {
     uint64_t frame = 0, host = 0;
     split(context, frame, host);
     if (!s.entered.empty()) {
-        s.current = s.entered.back();
+        const EnteredFrame e = s.entered.back();
         s.entered.pop_back();
+        if (auto bit = s.hosts.find(e.host); bit != s.hosts.end()) {
+            bit->second.current =
+                (e.prevCurrent != 0 && bit->second.frames.find(e.prevCurrent) != bit->second.frames.end())
+                    ? e.prevCurrent
+                    : 0;
+        }
     }
     if (host != 0 && s.hostLeave) s.hostLeave(host);
 }
 
 void applyHooks(State& s) {
-    if (s.on && s.allowed) ev::setJobContextHooks(&capture, &enter, &leave);
+    if (s.allowed && (s.on || s.hostCapture)) ev::setJobContextHooks(&capture, &enter, &leave);
     else ev::setJobContextHooks(s.hostCapture, s.hostEnter, s.hostLeave);
 }
 
 // __brokit_async_keep(frame) -> its number
 Value js_keep(Value, std::span<const Value> a) {
     State& s = state();
-    const uint64_t id = s.next++;
+    const uint64_t host = currentHost(s);
+    HostBucket& bucket = s.hosts[host];
+    const uint64_t id = bucket.next++;
     auto f = std::make_unique<Frame>();
     f->value.set(argAt(a, 0));
-    f->place = s.used.insert(s.used.end(), id);
-    s.frames.emplace(id, std::move(f));
-    while (s.frames.size() > kMostFrames) {
-        const uint64_t oldest = s.used.front();
-        s.used.pop_front();
-        s.frames.erase(oldest);
+    f->place = bucket.used.insert(bucket.used.end(), id);
+    bucket.frames.emplace(id, std::move(f));
+    while (bucket.used.size() > kMostFrames) {
+        const uint64_t oldest = bucket.used.front();
+        bucket.used.pop_front();
+        bucket.frames.erase(oldest);
+        if (bucket.current == oldest) bucket.current = 0;
     }
     return ev::fromDouble(static_cast<double>(id));
 }
 
 // __brokit_async_swap(number) -> the one that was current; -1 when `number`
-// was forgotten (nothing is changed then)
+// is invalid, was forgotten, or belongs to another host context
 Value js_swap(Value, std::span<const Value> a) {
+    if (a.empty() || !ev::isNumber(a[0])) return ev::fromDouble(-1);
+    const double n = ev::toDouble(a[0]);
+    if (!std::isfinite(n) || n < 0.0 || n >= 9007199254740992.0 || std::trunc(n) != n)
+        return ev::fromDouble(-1);
     State& s = state();
-    const double n = numAt(a, 0);
-    const uint64_t id = n > 0 ? static_cast<uint64_t>(n) : 0;
-    if (id != 0 && !touch(s, id)) return ev::fromDouble(-1);
-    const uint64_t was = s.current;
-    s.current = id;
+    const uint64_t host = currentHost(s);
+    const uint64_t id = static_cast<uint64_t>(n);
+    auto bit = s.hosts.find(host);
+    if (id != 0 && (bit == s.hosts.end() || !touch(bit->second, id))) return ev::fromDouble(-1);
+    if (bit == s.hosts.end()) return ev::fromDouble(0);
+    const uint64_t was = bit->second.current;
+    bit->second.current = id;
     return ev::fromDouble(static_cast<double>(was));
 }
 
 // __brokit_async_frame() -> the current frame, or undefined
 Value js_frame(Value, std::span<const Value>) {
     State& s = state();
-    if (s.current == 0) return ev::undefined();
-    Frame* f = touch(s, s.current);
+    const uint64_t host = currentHost(s);
+    auto bit = s.hosts.find(host);
+    if (bit == s.hosts.end() || bit->second.current == 0) return ev::undefined();
+    Frame* f = touch(bit->second, bit->second.current);
     return f ? f->value.get() : ev::undefined();
 }
 
@@ -156,6 +209,14 @@ void enableAsyncContext(ev::JobContextCapture hostCapture, ev::JobContextSwitch 
     if (hostCapture || s.on) applyHooks(s);
 }
 
+void dropAsyncContextHost(uint64_t host) {
+    State& s = state();
+    s.hosts.erase(host);
+    for (EnteredFrame& e : s.entered) {
+        if (e.host == host) e.prevCurrent = 0;
+    }
+}
+
 void installAsyncContextNatives() {
     State& s = state();
     ev::registerFunction("__brokit_async_keep", js_keep, 1);
@@ -168,10 +229,8 @@ void installAsyncContextNatives() {
 
 void resetAsyncContext() {
     State& s = state();
-    s.current = 0;
-    s.frames.clear();
-    s.used.clear();
-    for (uint64_t& id : s.entered) id = 0;
+    s.hosts.clear();
+    for (EnteredFrame& e : s.entered) e.prevCurrent = 0;
 }
 
 } // namespace brokit::api

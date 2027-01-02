@@ -152,6 +152,10 @@ void installNodeModules();
 void enableAsyncContext(bronze::embed::JobContextCapture hostCapture = nullptr,
                         bronze::embed::JobContextSwitch hostEnter = nullptr,
                         bronze::embed::JobContextSwitch hostLeave = nullptr);
+/// Forget every AsyncLocalStorage frame owned by `host` (a host context
+/// returned by enableAsyncContext's hostCapture, which must be < 2^52) on this
+/// thread when that compartment ends.
+void dropAsyncContextHost(uint64_t host);
 void installConsole();
 void installTimers();
 void installURL();
